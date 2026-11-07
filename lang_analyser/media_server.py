@@ -1,4 +1,8 @@
-"""Локальный HTTP-сервер для видео с поддержкой HTTP Range (нужно для перемотки)."""
+"""Локальный HTTP-сервер для видео с поддержкой HTTP Range (нужно для перемотки).
+
+Какой файл отдать, решает resolver: функция `request_path -> путь к файлу | None`.
+"""
+import mimetypes
 import os
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingTCPServer
@@ -47,13 +51,24 @@ def resolve_path(video_dir, request_path):
     return full
 
 
-def make_handler(video_dir):
+def dir_resolver(video_dir):
+    return lambda request_path: resolve_path(video_dir, request_path)
+
+
+def content_type(filepath):
+    return mimetypes.guess_type(filepath)[0] or "video/mp4"
+
+
+def make_handler(resolver):
     class RangeHTTPHandler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
-            filepath = resolve_path(video_dir, self.path)
+            try:
+                filepath = resolver(self.path)
+            except Exception:
+                filepath = None
             if filepath is None or not os.path.isfile(filepath):
                 self.send_error(404, "File not found")
                 return
@@ -77,7 +92,7 @@ def make_handler(video_dir):
                 self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
 
             length = end - start + 1 if file_size else 0
-            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Type", content_type(filepath))
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(length))
             self.end_headers()
@@ -92,21 +107,15 @@ def make_handler(video_dir):
                             break
                         self.wfile.write(chunk)
                         remaining -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass  # браузер оборвал соединение при перемотке — это нормально
 
     return RangeHTTPHandler
 
 
-def create_server(video_dir, host="", port=8555):
+def create_server(resolver_or_dir, host="127.0.0.1", port=8555):
+    """resolver_or_dir: функция-resolver или путь к папке с видео."""
+    resolver = resolver_or_dir if callable(resolver_or_dir) else dir_resolver(resolver_or_dir)
     ThreadingTCPServer.allow_reuse_address = True
     ThreadingTCPServer.daemon_threads = True
-    return ThreadingTCPServer((host, port), make_handler(video_dir))
-
-
-def serve_forever(video_dir, host="", port=8555):
-    try:
-        with create_server(video_dir, host, port) as httpd:
-            httpd.serve_forever()
-    except OSError:
-        pass  # порт уже занят (сервер запущен предыдущим сеансом Streamlit)
+    return ThreadingTCPServer((host, port), make_handler(resolver))

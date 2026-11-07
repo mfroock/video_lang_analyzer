@@ -1,0 +1,404 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0E1117; font-family: sans-serif; color: #fff; }
+
+  /* ---- раскладка: видео слева, лента справа (как чат трансляции) ---- */
+  #layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
+    gap: 14px;
+    align-items: start;
+  }
+  #main { min-width: 0; }
+  #side { position: relative; align-self: stretch; min-height: 320px; }
+  #panel {
+    position: absolute; top: 0; left: 0; right: 0;
+    height: 100%;                              /* высота = высоте левой колонки */
+    display: flex; flex-direction: column;
+    background: #161a22; border: 1px solid #2a2f3a; border-radius: 10px; overflow: hidden;
+  }
+  @media (max-width: 760px) {                  /* узкий экран: лента под видео */
+    #layout { grid-template-columns: 1fr; }
+    #side { min-height: 0; }
+    #panel { position: relative; height: 360px; }
+  }
+
+  /* ---- скроллбар: тонкая полупрозрачная скруглённая палочка ---- */
+  .scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+  .scroll::-webkit-scrollbar-track { background: transparent; }
+  .scroll::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, .14); border-radius: 999px;
+  }
+  .scroll:hover::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .28); }
+  .scroll::-webkit-scrollbar-thumb:active { background: rgba(255, 255, 255, .45); }
+  .scroll::-webkit-scrollbar-button { display: none; height: 0; }
+  /* Firefox не знает ::-webkit-scrollbar — ему стандартные свойства
+     (в Chrome их не задаём: иначе он игнорирует кастомную палочку выше) */
+  @supports not selector(::-webkit-scrollbar) {
+    .scroll { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .22) transparent; }
+  }
+
+  video {
+    display: block; width: 100%; border-radius: 8px; background: #000;
+    max-height: calc(100vh - 150px);           /* плеер и субтитры всегда помещаются во фрейм */
+  }
+  #subs {
+    background: #1E1E1E; padding: 12px 15px; border-radius: 8px; text-align: center;
+    margin-top: 10px; min-height: 56px; line-height: 1.4;
+  }
+  .known { font-weight: bold; }
+  #debug {
+    margin-top: 8px; padding: 6px 12px; border-radius: 6px; text-align: left;
+    font: 13px monospace; border: 1px dashed #333; background: #1b1b1b; color: #888;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #debug.hit { background: #1d2b21; border-color: #2ecc71; color: #a2ffc2; }
+  #debug.miss { background: #222; border-color: #555; color: #aaa; }
+
+  /* ---- панель ---- */
+  #panel-head { padding: 10px 12px; border-bottom: 1px solid #2a2f3a; flex-shrink: 0; }
+  #panel-head h3 { font-size: 14px; margin: 0; color: #ddd; font-weight: 600; }
+  #panel-head h3 .count { color: #888; font-weight: normal; }
+
+  /* ---- аккордеон фильтра по словам ---- */
+  #filters-wrap { border-bottom: 1px solid #2a2f3a; flex-shrink: 0; }
+  #filters-head {
+    display: flex; align-items: center; gap: 8px; width: 100%;
+    padding: 6px 8px 6px 12px; background: transparent; border: 0; cursor: pointer;
+    color: #9aa3b5; font: 12px sans-serif; text-align: left;
+  }
+  #filters-head:hover { color: #fff; }
+  #filters-head .label { flex: 1; }
+  #filters-head .current { color: var(--hl); font-weight: 600; }
+  #filters-head .arrows {
+    display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px;
+  }
+  #filters-head:hover .arrows { background: #222834; }
+  #filters-head svg { transition: transform .25s ease; }
+  #filters-wrap.collapsed #filters-head svg { transform: rotate(180deg); }
+
+  /* плавное сворачивание: 1fr -> 0fr */
+  #filters-body { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .25s ease; }
+  #filters-wrap.collapsed #filters-body { grid-template-rows: 0fr; }
+  #filters-inner { overflow: hidden; min-height: 0; }
+  #filters {
+    display: flex; flex-wrap: wrap; gap: 5px; max-height: 72px; overflow-y: auto;
+    padding: 0 8px 8px 12px;
+  }
+  .chip {
+    border: 1px solid #444; background: #1b1b1b; color: #ccc; border-radius: 999px;
+    padding: 2px 9px; font-size: 12px; cursor: pointer; font-family: inherit;
+  }
+  .chip:hover { border-color: #777; }
+  .chip.active { color: #0E1117; font-weight: 600; border-color: transparent; }
+  .chip .n { opacity: .65; margin-left: 4px; }
+
+  #feed-wrap { position: relative; flex: 1; min-height: 0; }
+  #pills {
+    position: absolute; inset: 0; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 4px; padding: 8px;
+    scroll-behavior: smooth;
+  }
+  .pill {
+    display: flex; gap: 8px; align-items: baseline; text-align: left; width: 100%;
+    background: transparent; border: 1px solid transparent; border-radius: 8px;
+    padding: 6px 8px; color: #e6e6e6; font-size: 13.5px; line-height: 1.35;
+    cursor: pointer; font-family: inherit; transition: opacity .2s, background .2s;
+  }
+  .pill:hover { background: #222834; }
+  .pill.past { opacity: .5; }
+  .pill.past:hover { opacity: .85; }
+  .pill.playing { opacity: 1; background: #1d2b21; border-color: var(--hl); }
+  .pill .time { font-family: monospace; font-size: 12px; color: #8a93a6; flex-shrink: 0; }
+  .pill.playing .time { color: var(--hl); }
+
+  #to-now {
+    position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+    background: #2b6cb0; color: #fff; border: 0; border-radius: 999px;
+    padding: 5px 12px; font-size: 12px; cursor: pointer; box-shadow: 0 2px 8px #0008;
+  }
+  #to-now[hidden] { display: none; }
+  #empty { color: #888; font-size: 13px; padding: 12px; }
+</style>
+</head>
+<body>
+<div id="layout">
+  <div id="main">
+    <video id="video" controls preload="metadata"></video>
+    <div id="subs">Запустите плеер для отображения умных субтитров...</div>
+    <div id="debug">🔍 Совпадения в кадре: пока нет текста</div>
+  </div>
+
+  <aside id="side">
+    <div id="panel">
+      <div id="panel-head">
+        <h3>🎯 Моменты со знакомыми словами <span class="count" id="moments-count"></span></h3>
+      </div>
+      <div id="filters-wrap">
+        <button id="filters-head" type="button" aria-expanded="true" aria-controls="filters-body" title="Свернуть">
+          <span class="label">Фильтр по словам: <span class="current" id="filter-current">все</span></span>
+          <span class="arrows">
+            <!-- двойная стрелка вверх; в свёрнутом виде поворачивается вниз -->
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="17 11 12 6 7 11"></polyline>
+              <polyline points="17 18 12 13 7 18"></polyline>
+            </svg>
+          </span>
+        </button>
+        <div id="filters-body">
+          <div id="filters-inner"><div id="filters" class="scroll"></div></div>
+        </div>
+      </div>
+      <div id="feed-wrap">
+        <div id="pills" class="scroll"></div>
+        <div id="empty" hidden>В субтитрах этого видео нет слов из вашего словаря.</div>
+        <button id="to-now" hidden>↓ К текущему моменту</button>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<script>
+  const DATA = __PLAYER_DATA__;
+  const HL = DATA.highlightColor;
+
+  const video = document.getElementById("video");
+  const subBox = document.getElementById("subs");
+  const debugBox = document.getElementById("debug");
+  const pillsBox = document.getElementById("pills");
+  const filtersBox = document.getElementById("filters");
+  const countBox = document.getElementById("moments-count");
+  const toNowBtn = document.getElementById("to-now");
+
+  document.documentElement.style.setProperty("--hl", HL);
+  video.src = DATA.videoUrl;
+  subBox.style.fontSize = DATA.fontSize + "px";
+
+  // subs: [{start, end, tokens: [[text, known], ...]}], отсортированы по start
+  const subs = DATA.subtitles;
+
+  // ---------- помощники ----------
+
+  function knownWordsOf(sub) {
+    const found = [];
+    for (const [text, known] of sub.tokens) {
+      const w = text.toLowerCase();
+      if (known && !found.includes(w)) found.push(w);
+    }
+    return found;
+  }
+
+  function fillTokens(el, tokens) {
+    el.replaceChildren();
+    for (const [text, known] of tokens) {
+      if (known) {
+        const span = document.createElement("span");
+        span.className = "known";
+        span.style.color = HL;
+        span.textContent = text;
+        el.appendChild(span);
+      } else {
+        el.appendChild(document.createTextNode(text));
+      }
+    }
+  }
+
+  function formatTime(sec) {
+    const s = Math.floor(sec), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    const ss = String(s % 60).padStart(2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+  }
+
+  // индекс последнего элемента с start <= t (или -1)
+  function lastStartedBefore(list, t, getStart) {
+    let lo = 0, hi = list.length - 1, best = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (getStart(list[mid]) <= t) { best = mid; lo = mid + 1; } else { hi = mid - 1; }
+    }
+    return best;
+  }
+
+  function findSub(t) {
+    const best = lastStartedBefore(subs, t, s => s.start);
+    for (let i = best; i >= 0 && i > best - 5; i--) {   // перекрывающиеся фразы
+      if (t <= subs[i].end) return i;
+    }
+    return -1;
+  }
+
+  // ---------- строка субтитров под видео ----------
+
+  let currentSub = -2;
+
+  function renderSubtitle(index) {
+    if (index === currentSub) return;
+    currentSub = index;
+
+    if (index < 0) {
+      subBox.innerHTML = "&nbsp;";
+      debugBox.className = "";
+      debugBox.textContent = "🔍 Совпадения в кадре: [Ожидание фразы...]";
+      return;
+    }
+    fillTokens(subBox, subs[index].tokens);
+    const found = knownWordsOf(subs[index]);
+    if (found.length) {
+      debugBox.className = "hit";
+      debugBox.textContent = "🔍 Совпадения в кадре: " + found.join(", ");
+    } else {
+      debugBox.className = "miss";
+      debugBox.textContent = "🔍 Совпадения в кадре: [В этой фразе нет совпадений]";
+    }
+  }
+
+  // ---------- лента таблеток ----------
+
+  const moments = [];            // {index, words}
+  const wordCounts = new Map();  // слово -> в скольких фразах встречается
+  subs.forEach((sub, index) => {
+    const words = knownWordsOf(sub);
+    if (!words.length) return;
+    moments.push({ index, words });
+    for (const w of words) wordCounts.set(w, (wordCounts.get(w) || 0) + 1);
+  });
+
+  let activeWord = null;
+  let visible = [];              // отфильтрованные moments
+  let pillEls = [];              // pillEls[i] <-> visible[i]
+  let lastPos = -2;              // позиция «текущей» таблетки в visible
+  let autoFollow = true;
+
+  function renderFilters() {
+    document.getElementById("filter-current").textContent = activeWord || "все";
+    filtersBox.replaceChildren();
+    const makeChip = (label, word, n) => {
+      const chip = document.createElement("button");
+      const active = activeWord === word;
+      chip.className = "chip" + (active ? " active" : "");
+      if (active) chip.style.background = HL;
+      chip.textContent = label;
+      const badge = document.createElement("span");
+      badge.className = "n";
+      badge.textContent = n;
+      chip.appendChild(badge);
+      chip.onclick = () => { activeWord = word; renderFilters(); renderPills(); };
+      filtersBox.appendChild(chip);
+    };
+    makeChip("Все", null, moments.length);
+    [...wordCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .forEach(([w, n]) => makeChip(w, w, n));
+  }
+
+  function renderPills() {
+    visible = activeWord ? moments.filter(m => m.words.includes(activeWord)) : moments;
+    countBox.textContent = `· ${visible.length}`;
+    pillsBox.replaceChildren();
+    pillEls = visible.map(({ index }) => {
+      const sub = subs[index];
+      const pill = document.createElement("button");
+      pill.className = "pill";
+      pill.title = "Перейти к этому моменту";
+      const time = document.createElement("span");
+      time.className = "time";
+      time.textContent = formatTime(sub.start);
+      const text = document.createElement("span");
+      fillTokens(text, sub.tokens);
+      pill.append(time, text);
+      pill.onclick = () => {
+        video.currentTime = sub.start;
+        video.play().catch(() => {});
+        setAutoFollow(true);
+      };
+      pillsBox.appendChild(pill);
+      return pill;
+    });
+    lastPos = -2;
+    updateFeed(video.currentTime || 0, true);
+  }
+
+  function scrollToPos(pos) {
+    if (pos < 0 || !pillEls[pos]) { pillsBox.scrollTop = 0; return; }
+    const el = pillEls[pos];
+    const target = el.offsetTop - pillsBox.clientHeight / 2 + el.offsetHeight / 2;
+    pillsBox.scrollTop = Math.max(0, target);
+  }
+
+  function updateFeed(t, force = false) {
+    const pos = lastStartedBefore(visible, t, m => subs[m.index].start);
+    const playing = pos >= 0 && t <= subs[visible[pos].index].end;
+
+    if (pos !== lastPos || force) {
+      pillEls.forEach((el, i) => el.classList.toggle("past", i < pos || (i === pos && !playing)));
+      lastPos = pos;
+      if (autoFollow) scrollToPos(pos);
+    }
+    pillEls.forEach((el, i) => el.classList.toggle("playing", playing && i === pos));
+    if (playing) pillEls[pos].classList.remove("past");
+  }
+
+  function setAutoFollow(on) {
+    autoFollow = on;
+    toNowBtn.hidden = on;
+    if (on) scrollToPos(lastPos);
+  }
+
+  // пользователь сам листает ленту — перестаём её дёргать, как в чате трансляции
+  const stopFollow = () => { if (autoFollow) setAutoFollow(false); };
+  pillsBox.addEventListener("wheel", stopFollow, { passive: true });
+  pillsBox.addEventListener("touchmove", stopFollow, { passive: true });
+  pillsBox.addEventListener("pointerdown", e => { if (e.target === pillsBox) stopFollow(); }); // скроллбар
+  pillsBox.addEventListener("keydown", e => {
+    if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(e.key)) stopFollow();
+  });
+  toNowBtn.onclick = () => setAutoFollow(true);
+
+  // ---------- аккордеон ----------
+
+  const filtersWrap = document.getElementById("filters-wrap");
+  const filtersHead = document.getElementById("filters-head");
+  const STORE_KEY = "vla.filtersCollapsed";
+
+  function setCollapsed(collapsed, remember = true) {
+    filtersWrap.classList.toggle("collapsed", collapsed);
+    filtersHead.setAttribute("aria-expanded", String(!collapsed));
+    filtersHead.title = collapsed ? "Развернуть" : "Свернуть";
+    if (remember) {
+      try { localStorage.setItem(STORE_KEY, collapsed ? "1" : "0"); } catch (e) {}
+    }
+    // высота ленты меняется — после анимации возвращаем текущую фразу в центр
+    setTimeout(() => { if (autoFollow) scrollToPos(lastPos); }, 280);
+  }
+
+  filtersHead.addEventListener("click", () => setCollapsed(!filtersWrap.classList.contains("collapsed")));
+  let startCollapsed = false;
+  try { startCollapsed = localStorage.getItem(STORE_KEY) === "1"; } catch (e) {}
+  setCollapsed(startCollapsed, false);
+
+  // ---------- синхронизация с видео ----------
+
+  function onTime() {
+    const t = video.currentTime;
+    renderSubtitle(findSub(t));
+    if (visible.length) updateFeed(t);
+  }
+  video.addEventListener("timeupdate", onTime);
+  video.addEventListener("seeked", onTime);
+
+  if (moments.length) {
+    renderFilters();
+    renderPills();
+  } else {
+    document.getElementById("empty").hidden = false;
+    document.getElementById("filters-wrap").hidden = true;
+    countBox.textContent = "· 0";
+  }
+</script>
+</body>
+</html>

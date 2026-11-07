@@ -1,178 +1,248 @@
-import json
-import os
-import threading
+"""Streamlit UI. Вся логика и работа с БД — в пакете lang_analyser."""
+import sqlite3
+import uuid
+from pathlib import Path
 
+import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
-import media_server
-from subtitles import parse_srt, parse_vocab
+from lang_analyser import bootstrap, config, db, repository
+from lang_analyser.matching import annotate, known_word_stats
+from lang_analyser.models import STATUSES
+from lang_analyser.player import render_player
+from lang_analyser.subtitles import parse_srt, parse_vocab_entries
+from ui import lesson
 
-st.set_page_config(page_title="Умные Субтитры", page_icon="🎬", layout="centered")
+st.set_page_config(page_title="Умные Субтитры", page_icon="🎬", layout="wide")
+
+
+@st.cache_resource(show_spinner="Подготовка базы данных…")
+def startup():
+    """Один раз на процесс: схема БД, демо-данные, медиасервер."""
+    seeded = bootstrap.init_storage()
+    server = bootstrap.start_media_server()
+    return {"seeded": seeded, "server_ok": server is not None}
+
+
+state = startup()
+
+
+def flash(message, kind="success"):
+    st.session_state["_flash"] = (kind, message)
+
+
+def show_flash():
+    if "_flash" in st.session_state:
+        kind, message = st.session_state.pop("_flash")
+        getattr(st, kind)(message)
+
+
+def read_text(uploaded) -> str:
+    return uploaded.getvalue().decode("utf-8-sig")
+
+
+# ---------------- шапка и сайдбар ----------------
 
 st.title("🎬 Испанские Субтитры с подсветкой слов")
-st.caption("Локальный плеер с отображением загруженного словаря")
+st.caption(f"Данные хранятся в SQLite: `{repository.to_stored_path(config.DB_PATH)}`")
+if not state["server_ok"]:
+    st.caption(f"⚠️ Порт {config.MEDIA_PORT} уже занят — используется уже запущенный медиасервер.")
 
-# --- УМНЫЙ МЕДИА-СЕРВЕР С ПОДДЕРЖКОЙ HTTP RANGE (ДЛЯ ПЕРЕМОТКИ) ---
-PORT = 8555
-VIDEO_DIR = os.path.join(os.getcwd(), "media_temp")
-os.makedirs(VIDEO_DIR, exist_ok=True)
-
-if "server_started" not in st.session_state:
-    threading.Thread(target=media_server.serve_forever, args=(VIDEO_DIR, "", PORT), daemon=True).start()
-    st.session_state.server_started = True
-
-# --- ИНТЕРФЕЙС STREAMLIT ---
 st.sidebar.header("⚙️ Настройки отображения")
 highlight_color = st.sidebar.color_picker("Цвет знакомых слов:", "#2ECC71")
 font_size = st.sidebar.slider("Размер шрифта субтитров (px):", 16, 40, 24)
 
-st.subheader("1. Загрузка материалов")
-col1, col2 = st.columns(2)
+show_flash()
 
-with col1:
-    video_file = st.file_uploader("Шаг А: Загрузите Видео (.mp4)", type=["mp4", "webm"])
-with col2:
-    srt_file = st.file_uploader("Шаг Б: Загрузите Субтитры (.srt)", type=["srt"])
+tab_player, tab_lesson, tab_library, tab_vocab = st.tabs(
+    ["▶️ Просмотр", "🎓 Урок", "📚 Библиотека", "📖 Словарь"]
+)
 
-vocab_file = st.file_uploader("Шаг В: Загрузите Словарь (.txt)", type=["txt"])
+with tab_lesson:
+    lesson.render(highlight_color)
 
-if "vocab_set" not in st.session_state:
-    st.session_state.vocab_set = set()
-if "parsed_subs" not in st.session_state:
-    st.session_state.parsed_subs = []
 
-# Парсинг словаря
-if vocab_file is not None:
-    st.session_state.vocab_set = parse_vocab(vocab_file.read().decode("utf-8-sig"))
+# ---------------- Просмотр ----------------
 
-# --- ДОБАВЛЕННЫЙ ВЫВОД СЛОВ ИЗ TXT ДЛЯ ДЕБАГА ---
-if st.session_state.vocab_set:
-    with st.sidebar.expander("🔍 Debug: Спискок слов в памяти", expanded=True):
-        st.write(f"Всего распознано слов: **{len(st.session_state.vocab_set)}**")
-        # Отображаем отсортированный список слов в памяти приложения
-        sorted_vocab = sorted(list(st.session_state.vocab_set))
-        st.json(sorted_vocab)
+with tab_player:
+    with db.session() as conn:
+        videos = repository.list_videos(conn)
 
-if srt_file is not None:
-    st.session_state.parsed_subs = parse_srt(srt_file.read().decode("utf-8-sig"))
+    if not videos:
+        st.info("💡 Библиотека пуста — добавьте видео во вкладке «Библиотека».")
+    else:
+        by_id = {v.id: v for v in videos}
+        video_id = st.selectbox(
+            "Видео",
+            list(by_id),
+            format_func=lambda i: by_id[i].title + ("  · демо" if by_id[i].is_sample else ""),
+        )
+        video = by_id[video_id]
+        video_path = repository.to_absolute_path(video.file_path)
 
-if video_file and st.session_state.parsed_subs:
-    st.write("---")
-    st.subheader("2. Просмотр видео")
-    
-    temp_filename = "movie.mp4"
-    temp_filepath = os.path.join(VIDEO_DIR, temp_filename)
-    
-    with open(temp_filepath, "wb") as f:
-        f.write(video_file.getbuffer())
-        
-    video_web_url = f"http://localhost:{PORT}/{temp_filename}"
-    
-    js_subs = json.dumps(st.session_state.parsed_subs)
-    js_vocab = json.dumps(list(st.session_state.vocab_set))
-    
-    html_code = f"""
-    <div style="max-width: 100%; text-align: center; background-color: #0E1117; font-family: sans-serif;">
-        <video id="my-video" controls style="width: 100%; max-height: 400px; border-radius: 8px;">
-            <source src="{video_web_url}" type="video/mp4">
-            Ваш браузер не поддерживает видео.
-        </video>
-        
-        <div id="subtitles-container" style="
-            background-color: #1E1E1E; 
-            padding: 15px; 
-            border-radius: 8px; 
-            text-align: center; 
-            margin-top: 15px;
-            min-height: 60px;
-            color: #FFFFFF;
-            font-size: {font_size}px;
-            line-height: 1.4;
-        ">
-            Запустите плеер для отображения умных субтитров...
-        </div>
+        with db.session() as conn:
+            subtitles = repository.get_subtitles(conn, video.id)
+            vocab = repository.known_words(conn)
 
-        <div id="debug-container" style="
-            background-color: #2b1d1d; 
-            border: 1px dashed #ff4b4b;
-            padding: 8px 15px; 
-            border-radius: 6px; 
-            text-align: left; 
-            margin-top: 10px;
-            color: #FF8F8F;
-            font-size: 14px;
-            font-family: monospace;
-        ">
-            🔍 Текущие совпадения в кадре: пока нет текста
-        </div>
-    </div>
+        if not video_path.exists():
+            st.error(f"Файл видео не найден на диске: `{video_path}`")
+        if not subtitles:
+            st.warning("У этого видео нет субтитров — загрузите .srt во вкладке «Библиотека».")
 
-    <script>
-        const video = document.getElementById('my-video');
-        const subBox = document.getElementById('subtitles-container');
-        const debugBox = document.getElementById('debug-container');
-        const subtitles = {js_subs};
-        const vocab = new Set({js_vocab});
-        const highlightColor = "{highlight_color}";
+        annotated = annotate(subtitles, vocab)
+        st.iframe(
+            render_player(bootstrap.video_url(video.id), annotated, highlight_color, font_size),
+            height=700,  # видео слева, лента моментов справа; высота видео подстраивается под фрейм
+        )
 
-        function processText(text) {{
-            const words = text.match(/\\p{{L}}+|\\s|[^\\p{{L}}\\s]/gu) || [];
-            const foundWords = [];
-            
-            const htmlResult = words.map(word => {{
-                const cleanWord = word.toLowerCase();
-                if (vocab.has(cleanWord)) {{
-                    if (!foundWords.includes(cleanWord)) {{
-                        foundWords.push(cleanWord);
-                    }}
-                    return '<span style="color: ' + highlightColor + '; font-weight: bold;">' + word + '</span>';
-                }}
-                return word;
-            }}).join('');
+        stats = known_word_stats(annotated)
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Фраз в субтитрах", len(annotated))
+        c2.metric("Фраз со знакомыми словами", sum(1 for s in annotated if s.known_words))
+        c3.metric("Знакомых слов из словаря", f"{len(stats)} / {len(vocab)}")
 
-            return {{ html: htmlResult, detected: foundWords }};
-        }}
 
-        video.ontimeupdate = () => {{
-            const currentTime = video.currentTime;
-            let currentText = "";
-            
-            for (let sub of subtitles) {{
-                if (currentTime >= sub.start && currentTime <= sub.end) {{
-                    currentText = sub.text;
-                    break;
-                }}
-            }}
-            
-            if (currentText) {{
-                const result = processText(currentText);
-                subBox.innerHTML = result.html;
-                
-                if (result.detected.length > 0) {{
-                    debugBox.innerHTML = "🔍 Совпадения в кадре: " + result.detected.join(', ');
-                    debugBox.style.backgroundColor = "#1d2b21";
-                    debugBox.style.borderColor = "#2ecc71";
-                    debugBox.style.color = "#a2ffc2";
-                }} else {{
-                    debugBox.innerHTML = "🔍 Совпадения в кадре: [В этой фразе нет совпадений]";
-                    debugBox.style.backgroundColor = "#222";
-                    debugBox.style.borderColor = "#555";
-                    debugBox.style.color = "#aaa";
-                }}
-            }} else {{
-                subBox.innerHTML = "&nbsp;";
-                debugBox.innerHTML = "🔍 Совпадения в кадре: [Ожидание фразы...]";
-                debugBox.style.backgroundColor = "#1b1b1b";
-                debugBox.style.borderColor = "#333";
-                debugBox.style.color = "#888";
-            }}
-        }};
-    </script>
-    """
-    
-    components.html(html_code, height=600)
-    st.caption(f"📊 Загружено слов в словарь: {len(st.session_state.vocab_set)}")
+# ---------------- Библиотека ----------------
 
-else:
-    st.info("💡 Чтобы запустить плеер, загрузите видеофайл, файл субтитров (.srt) и ваш словарь (.txt).")
+with tab_library:
+    with db.session() as conn:
+        videos = repository.list_videos(conn)
+
+    st.subheader("Видео в библиотеке")
+    if videos:
+        st.dataframe(
+            pd.DataFrame([{
+                "Название": v.title,
+                "Фраз": v.subtitle_count,
+                "Демо": v.is_sample,
+                "Добавлено": v.created_at,
+                "Файл": v.file_path,
+            } for v in videos]),
+            hide_index=True, width="stretch",
+        )
+    else:
+        st.caption("Пока пусто.")
+
+    st.subheader("➕ Добавить видео")
+    with st.form("add_video", clear_on_submit=True):
+        title = st.text_input("Название (необязательно — возьмём имя файла)")
+        new_video = st.file_uploader("Видео", type=[e.lstrip(".") for e in config.VIDEO_EXTENSIONS])
+        new_srt = st.file_uploader("Субтитры .srt (можно добавить позже)", type=["srt"])
+        if st.form_submit_button("Сохранить в библиотеку", type="primary"):
+            if new_video is None:
+                st.error("Выберите файл видео.")
+            else:
+                subs = parse_srt(read_text(new_srt)) if new_srt else []
+                if new_srt and not subs:
+                    st.error("В .srt не найдено ни одной фразы — проверьте файл.")
+                else:
+                    ext = Path(new_video.name).suffix.lower()
+                    dest = config.MEDIA_DIR / f"{uuid.uuid4().hex}{ext}"
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(new_video.getbuffer())
+                    with db.session() as conn:
+                        vid = repository.add_video(conn, title.strip() or Path(new_video.name).stem, dest)
+                        repository.replace_subtitles(conn, vid, subs)
+                    flash(f"Видео добавлено ({len(subs)} фраз).")
+                    st.rerun()
+
+    if videos:
+        by_id = {v.id: v for v in videos}
+
+        st.subheader("📝 Заменить субтитры")
+        with st.form("replace_subs", clear_on_submit=True):
+            target = st.selectbox("Видео", list(by_id), format_func=lambda i: by_id[i].title, key="subs_target")
+            srt = st.file_uploader("Новый .srt", type=["srt"], key="subs_file")
+            if st.form_submit_button("Заменить"):
+                subs = parse_srt(read_text(srt)) if srt else []
+                if not subs:
+                    st.error("Загрузите корректный .srt.")
+                else:
+                    with db.session() as conn:
+                        repository.replace_subtitles(conn, target, subs)
+                    flash(f"Субтитры обновлены: {len(subs)} фраз.")
+                    st.rerun()
+
+        st.subheader("🗑️ Удалить видео")
+        with st.form("delete_video"):
+            target = st.selectbox("Видео", list(by_id), format_func=lambda i: by_id[i].title, key="del_target")
+            sure = st.checkbox("Да, удалить вместе с субтитрами")
+            if st.form_submit_button("Удалить"):
+                if not sure:
+                    st.error("Поставьте галочку подтверждения.")
+                else:
+                    with db.session() as conn:
+                        removed = repository.delete_video(conn, target)
+                    # файлы демо-видео не трогаем; загруженные — удаляем из data/media
+                    path = repository.to_absolute_path(removed.file_path)
+                    if not removed.is_sample and path.resolve().parent == config.MEDIA_DIR.resolve():
+                        path.unlink(missing_ok=True)
+                    flash(f"Удалено: {removed.title}")
+                    st.rerun()
+
+
+# ---------------- Словарь ----------------
+
+def _clean(value):
+    return None if value is None or (isinstance(value, float) and pd.isna(value)) else value
+
+
+with tab_vocab:
+    with db.session() as conn:
+        entries = repository.list_vocabulary(conn)
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Всего слов", len(entries))
+    c2.metric("Учу", sum(e.status == "learning" for e in entries))
+    c3.metric("Выучено", sum(e.status == "mastered" for e in entries))
+
+    st.caption("Редактируйте прямо в таблице: добавляйте строки внизу, удаляйте через чекбокс слева. "
+               "Изменения применяются по кнопке «Сохранить».")
+
+    df = pd.DataFrame(
+        [{"id": e.id, "word": e.word, "translation": e.translation, "status": e.status,
+          "box": e.box, "due_at": e.due_at, "added_at": e.added_at}
+         for e in entries],
+        columns=["id", "word", "translation", "status", "box", "due_at", "added_at"],
+    )
+    st.session_state.setdefault("vocab_editor_rev", 0)
+    edited = st.data_editor(
+        df,
+        key=f"vocab_editor_{st.session_state.vocab_editor_rev}",
+        num_rows="dynamic",
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "id": None,
+            "word": st.column_config.TextColumn("Слово", required=True),
+            "translation": st.column_config.TextColumn("Перевод"),
+            "status": st.column_config.SelectboxColumn("Статус", options=list(STATUSES), default="learning",
+                                                       required=True),
+            "box": st.column_config.ProgressColumn("Уровень", min_value=0, max_value=5, format="%d / 5"),
+            "due_at": st.column_config.TextColumn("Повторить (UTC)", disabled=True),
+            "added_at": st.column_config.TextColumn("Добавлено", disabled=True),
+        },
+    )
+
+    if st.button("💾 Сохранить словарь", type="primary"):
+        rows = [{k: _clean(v) for k, v in r.items()} for r in edited.to_dict("records")]
+        try:
+            with db.session() as conn:
+                res = repository.sync_vocabulary(conn, rows)
+        except (sqlite3.IntegrityError, ValueError) as e:
+            st.error(f"Не удалось сохранить: {e}. Возможно, слово встречается дважды.")
+        else:
+            st.session_state.vocab_editor_rev += 1
+            flash(f"Словарь сохранён: +{res['added']}, изменено {res['updated']}, удалено {res['deleted']}.")
+            st.rerun()
+
+    st.subheader("📥 Импорт из .txt")
+    st.caption("Формат строк: `palabra - перевод`. Уже существующие слова не дублируются.")
+    with st.form("import_vocab", clear_on_submit=True):
+        vocab_file = st.file_uploader("Файл словаря", type=["txt"])
+        if st.form_submit_button("Импортировать") and vocab_file:
+            with db.session() as conn:
+                added = repository.import_words(conn, parse_vocab_entries(read_text(vocab_file)))
+            st.session_state.vocab_editor_rev += 1
+            flash(f"Импортировано новых слов: {added}.")
+            st.rerun()

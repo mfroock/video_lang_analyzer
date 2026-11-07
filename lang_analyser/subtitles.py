@@ -28,11 +28,17 @@ def parse_srt(srt_text):
     return subtitles
 
 
-def parse_vocab(vocab_text):
-    """Строки вида 'palabra - перевод' -> множество испанских слов в нижнем регистре."""
-    words = set()
+def parse_vocab_entries(vocab_text):
+    """Строки вида 'palabra - перевод' -> список (слово в нижнем регистре, перевод или None)."""
+    entries = []
     for line in vocab_text.lstrip("﻿").splitlines():
-        main_word = line.split("-")[0].strip().lower()
-        if main_word:
-            words.add(main_word)
-    return words
+        word, _, translation = line.partition("-")
+        word = word.strip().lower()
+        if word:
+            entries.append((word, translation.strip() or None))
+    return entries
+
+
+def parse_vocab(vocab_text):
+    """Только множество слов (без переводов)."""
+    return {word for word, _ in parse_vocab_entries(vocab_text)}

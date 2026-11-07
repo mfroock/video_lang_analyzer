@@ -18,3 +18,10 @@ venv/
 .vscode/
 Thumbs.db
 .DS_Store
+
+# Локальная БД и загруженные пользователем видео
+data/
+
+# Демо-данные: в git только субтитры
+sample_videos/*
+!sample_videos/*.srt
