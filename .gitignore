@@ -1,0 +1,20 @@
+# Видео и временные медиафайлы (сотни МБ)
+*.mp4
+*.webm
+*.mkv
+media_temp/
+static/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+
+# IDE / OS
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
