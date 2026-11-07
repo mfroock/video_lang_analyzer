@@ -15,6 +15,7 @@ def init_storage(db_path=None) -> bool:
         db.init_db(conn)
         seeded = seed.seed(conn)
         seed.seed_lessons(conn)
+        seed.seed_texts(conn)
         return seeded
 
 

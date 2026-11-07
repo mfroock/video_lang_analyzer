@@ -1,6 +1,7 @@
 """Вкладка «Урок»: карточки, квиз, создание карточек из фильма, наборы."""
 import html
 import math
+import random
 
 import pandas as pd
 import streamlit as st
@@ -8,7 +9,9 @@ import streamlit as st
 from lang_analyser import bootstrap, db, lessons, repository
 from lang_analyser.matching import tokenize
 
-MODES = ["🃏 Карточки", "❓ Квиз", "🎬 Создать из фильма", "🗂️ Наборы"]
+MODES = ["🎬 Перед просмотром", "🃏 Карточки", "✍️ Написать слово", "❓ Квиз",
+         "➕ Создать из фильма", "🗂️ Наборы"]
+WATCH_TAB = "▶️ Просмотр"
 
 
 # ---------------- общие помощники ----------------
@@ -340,6 +343,273 @@ def _decks():
             st.rerun()
 
 
+# ---------------- написать слово (ввод с допуском опечаток) ----------------
+
+VERDICT_GRADE = {"exact": "good", "accent": "good", "typo": "good", "wrong": "again"}
+
+
+def _typing_queue(conn, deck_id=None, due_only=False, word_ids=None):
+    """Карточки, по которым можно задать вопрос: есть перевод или фраза из фильма."""
+    cards = ([repository.get_word(conn, i) for i in word_ids] if word_ids is not None
+             else repository.deck_cards(conn, deck_id, due_only=due_only))
+    cards = [c for c in cards if c]
+    examples = repository.examples_for(conn, [c.id for c in cards])
+    return [c.id for c in cards if c.translation or examples.get(c.id)]
+
+
+def _new_typing_state(queue):
+    return {"queue": queue, "pos": 0, "verdict": None, "given": "", "hints": 0,
+            "stats": {"correct": 0, "wrong": 0}}
+
+
+def _typing_session(state_key: str, color: str) -> bool:
+    """Рисует текущую карточку. Возвращает True, когда раунд закончен."""
+    ts = st.session_state[state_key]
+    queue, pos = ts["queue"], ts["pos"]
+    if pos >= len(queue):
+        return True
+
+    with db.session() as conn:
+        card = repository.get_word(conn, queue[pos])
+        examples = repository.examples_for(conn, [card.id]).get(card.id, []) if card else []
+        other_words = repository.known_words(conn) - ({card.word} if card else set())
+    if card is None:
+        ts["pos"] += 1
+        st.rerun()
+
+    st.progress(pos / len(queue), text=f"Слово {pos + 1} из {len(queue)} · "
+                                        f"верно {ts['stats']['correct']}, ошибок {ts['stats']['wrong']}")
+    ex = examples[0] if examples else None
+    cloze = lessons.make_cloze(ex.text, card.word) if ex else None
+
+    with st.container(border=True):
+        if card.translation:
+            st.markdown(_card_html(html.escape(card.translation), "Напишите по-испански"), unsafe_allow_html=True)
+        else:
+            st.markdown(_card_html("_____", "Какое слово пропущено во фразе?"), unsafe_allow_html=True)
+        if cloze:
+            ctx = html.escape(cloze).replace(lessons.BLANK, f'<b style="color:{color}">{lessons.BLANK}</b>')
+            st.markdown(
+                f'<div style="text-align:center;font-size:18px">«{ctx}»</div>'
+                f'<div style="text-align:center;font-size:12px;opacity:.6">🎬 {html.escape(ex.video_title)} · '
+                f'{fmt_time(ex.start)}</div>', unsafe_allow_html=True)
+        if ts["hints"]:
+            st.markdown(f'<div style="text-align:center;font:20px monospace;letter-spacing:2px;padding-top:8px">'
+                        f'{html.escape(lessons.hint(card.word, ts["hints"]))}</div>', unsafe_allow_html=True)
+
+        if ts["verdict"] is None:
+            with st.form(f"{state_key}_form_{pos}", border=False):
+                given = st.text_input("Ваш ответ", key=f"{state_key}_in_{pos}", placeholder="слово по-испански…",
+                                      label_visibility="collapsed")
+                checked = st.form_submit_button("Проверить (Enter)", type="primary", width="stretch")
+            c1, c2 = st.columns(2)
+            if c1.button("💡 Подсказка: ещё буква", key=f"{state_key}_hint_{pos}", width="stretch"):
+                ts["hints"] = min(ts["hints"] + 1, len(card.word))
+                st.rerun()
+            give_up = c2.button("🤷 Не знаю", key=f"{state_key}_skip_{pos}", width="stretch")
+            if (checked and given.strip()) or give_up:
+                verdict = "wrong" if give_up else lessons.check_answer(given, card.word, other_words)
+                grade = VERDICT_GRADE[verdict]
+                if grade == "good" and ts["hints"]:
+                    grade = "hard"          # с подсказкой — засчитываем, но интервал короче
+                with db.session() as conn:
+                    repository.apply_review(conn, card.id, grade)
+                ts["verdict"], ts["given"] = verdict, given.strip()
+                ts["stats"]["correct" if lessons.is_correct(verdict) else "wrong"] += 1
+                if verdict == "wrong":
+                    queue.append(card.id)   # ещё раз в конце раунда
+                st.rerun()
+            return False
+
+        word = html.escape(card.word)
+        given = html.escape(ts["given"])
+        verdict = ts["verdict"]
+        if verdict == "exact":
+            st.success("Верно! ✅")
+        elif verdict == "accent":
+            st.success(f"Верно ✅ — только обратите внимание на ударение: **{word}**")
+        elif verdict == "typo":
+            st.success(f"Засчитано ✅ — но с опечаткой. Правильно: **{word}** (вы написали «{given}»)")
+        else:
+            st.error(f"Правильный ответ: **{word}**" + (f" (вы написали «{given}»)" if given else ""))
+        if card.translation:
+            st.caption(f"{card.word} — {card.translation}")
+        if ex:
+            _example_block(ex, card.word, color)
+            clip_button(ex.video_id, ex.start, ex.end, key=f"{state_key}_{card.id}_{pos}")
+        if st.button("Дальше →", type="primary", key=f"{state_key}_next_{pos}"):
+            ts.update(pos=pos + 1, verdict=None, given="", hints=0)
+            st.rerun()
+    return False
+
+
+def _typing(color):
+    deck_id = _deck_select("ty_deck")
+    due_only = st.toggle("Только те, что пора повторить", value=False, key="ty_due")
+    c1, c2 = st.columns([1, 4])
+    if c1.button("▶️ Начать", type="primary", key="ty_start"):
+        with db.session() as conn:
+            queue = _typing_queue(conn, deck_id, due_only)
+        if not queue:
+            st.info("Нет подходящих слов: нужен перевод или фраза из фильма.")
+            st.session_state.pop("ty", None)
+        else:
+            random.shuffle(queue)
+            st.session_state.ty = _new_typing_state(queue)
+
+    if "ty" not in st.session_state:
+        st.caption("Видите перевод (и фразу из фильма с пропуском) — пишете слово по-испански. "
+                   "Ошибки в ударениях и 1–2 опечатки засчитываются, но правильное написание покажем.")
+        return
+    if c2.button("⏹ Закончить", key="ty_stop"):
+        st.session_state.pop("ty")
+        st.rerun()
+    if _typing_session("ty", color):
+        s = st.session_state.ty["stats"]
+        st.success(f"Раунд окончен! Верно: {s['correct']}, ошибок: {s['wrong']}")
+
+
+# ---------------- перед просмотром ----------------
+
+def _intro_deck_name(title: str) -> str:
+    return f"🎬 Перед просмотром: {title}"
+
+
+def _intro(color):
+    intro = st.session_state.get("intro")
+    if intro is None:
+        _intro_setup()
+        return
+
+    with db.session() as conn:
+        video = repository.get_video(conn, intro["video_id"])
+    st.markdown(f"#### 🎬 Вводный урок · {html.escape(video.title if video else '')}")
+    if st.button("✖ Выйти из урока", key="intro_exit"):
+        st.session_state.pop("intro")
+        st.session_state.pop("intro_ty", None)
+        st.rerun()
+
+    if intro["step"] == "meet":
+        _intro_meet(intro, color)
+    elif intro["step"] == "drill":
+        if _typing_session("intro_ty", color):
+            intro["step"] = "done"
+            st.rerun()
+    else:
+        s = st.session_state.get("intro_ty", {}).get("stats", {"correct": 0, "wrong": 0})
+        st.success(f"Готово! Слов: {len(intro['words'])}, в тренировке верно {s['correct']}, ошибок {s['wrong']}. "
+                   "Во время просмотра эти слова будут подсвечены — ловите их на слух 👂")
+        if st.button("▶️ Смотреть фильм", type="primary", key="intro_watch"):
+            st.session_state["_goto"] = {"tab": WATCH_TAB, "video": intro["video_id"]}
+            st.session_state.pop("intro")
+            st.session_state.pop("intro_ty", None)
+            st.rerun()
+
+
+def _intro_setup():
+    with db.session() as conn:
+        videos = [v for v in repository.list_videos(conn) if v.subtitle_count]
+        vocab = {e.word: e for e in repository.list_vocabulary(conn)}
+    if not videos:
+        st.info("Нужно видео с субтитрами — добавьте его во вкладке «Библиотека».")
+        return
+    st.caption("Перед просмотром выучите самые частые слова фильма, которых вы ещё не знаете, — "
+               "тогда в фильме вы их уже услышите и узнаете.")
+    by_id = {v.id: v for v in videos}
+    video_id = st.selectbox("Фильм", list(by_id), format_func=lambda i: by_id[i].title, key="intro_video")
+    c1, c2 = st.columns(2)
+    n = c1.slider("Сколько слов", 5, 30, 12, key="intro_n")
+    include_learning = c2.toggle("Включить слова, которые я уже учу", value=True, key="intro_learning")
+
+    with db.session() as conn:
+        subtitles = repository.get_subtitles(conn, video_id)
+    words = lessons.intro_words(subtitles, vocab, limit=n, include_learning=include_learning)
+    if not words:
+        st.success("В этом фильме нет частых незнакомых слов — можно смотреть 🎉")
+        return
+
+    st.caption("Проверьте список: снимите галочку с лишних слов и впишите переводы новым словам "
+               "(можно пропустить — на карточке будет фраза из фильма).")
+    df = pd.DataFrame([{
+        "take": True, "word": w.word, "count": w.count,
+        "status": "🆕 новое" if w.status == "new" else "📘 учу", "translation": w.translation or "",
+    } for w in words])
+    edited = st.data_editor(
+        df, hide_index=True, width="stretch", key=f"intro_editor_{video_id}_{n}_{include_learning}",
+        column_config={
+            "take": st.column_config.CheckboxColumn("Учить", width="small"),
+            "word": st.column_config.TextColumn("Слово", disabled=True),
+            "count": st.column_config.NumberColumn("Раз в фильме", disabled=True, width="small"),
+            "status": st.column_config.TextColumn("Статус", disabled=True, width="small"),
+            "translation": st.column_config.TextColumn("Перевод"),
+        },
+    )
+    picked = edited[edited["take"]]
+    if st.button(f"🎓 Начать вводный урок ({len(picked)} слов)", type="primary", disabled=picked.empty,
+                 key="intro_start"):
+        title = by_id[video_id].title
+        items = [(r.word, r.translation) for r in picked.itertuples()]
+        with db.session() as conn:
+            existing = [d for d in repository.list_decks(conn) if d.name == _intro_deck_name(title)]
+            res = repository.create_cards_from_video(
+                conn, video_id, items,
+                deck_id=existing[0].id if existing else None, deck_name=_intro_deck_name(title),
+            )
+            word_ids = [repository.ensure_word(conn, w) for w, _ in items]
+        st.session_state.intro = {"video_id": video_id, "deck_id": res["deck_id"], "words": word_ids,
+                                  "step": "meet", "pos": 0}
+        st.rerun()
+
+
+def _intro_meet(intro, color):
+    words, pos = intro["words"], intro["pos"]
+    if pos >= len(words):
+        st.info("Знакомство окончено. Теперь короткая тренировка: напишите каждое слово по-испански.")
+        c1, c2 = st.columns(2)
+        if c1.button("✍️ К тренировке", type="primary", key="intro_to_drill", width="stretch"):
+            with db.session() as conn:
+                queue = _typing_queue(conn, word_ids=words)
+            st.session_state.intro_ty = _new_typing_state(queue)
+            intro["step"] = "drill" if queue else "done"
+            st.rerun()
+        if c2.button("Пропустить и смотреть", key="intro_skip_drill", width="stretch"):
+            intro["step"] = "done"
+            st.rerun()
+        return
+
+    with db.session() as conn:
+        card = repository.get_word(conn, words[pos])
+        examples = [e for e in repository.examples_for(conn, [card.id], per_word=10).get(card.id, [])
+                    if e.video_id == intro["video_id"]][:3]
+    st.progress(pos / len(words), text=f"Знакомство: слово {pos + 1} из {len(words)}")
+    with st.container(border=True):
+        st.markdown(_card_html(html.escape(card.word),
+                               html.escape(card.translation) if card.translation else "<i>перевод не указан</i>"),
+                    unsafe_allow_html=True)
+        if not card.translation:
+            c1, c2 = st.columns([3, 1])
+            tr = c1.text_input("Перевод", key=f"intro_tr_{card.id}", label_visibility="collapsed",
+                               placeholder="впишите перевод…")
+            if c2.button("Сохранить", key=f"intro_tr_save_{card.id}") and tr.strip():
+                with db.session() as conn:
+                    repository.set_translation(conn, card.id, tr)
+                st.rerun()
+        st.caption("Так это звучит в фильме:")
+        for i, ex in enumerate(examples):
+            _example_block(ex, card.word, color)
+            clip_button(ex.video_id, ex.start, ex.end, key=f"intro_{card.id}_{i}")
+
+        c1, c2 = st.columns(2)
+        if c1.button("✅ Уже знаю", key=f"intro_know_{pos}", width="stretch"):
+            with db.session() as conn:
+                repository.apply_review(conn, card.id, "good")
+            intro["words"] = words[:pos] + words[pos + 1:]   # в тренировку не берём
+            st.rerun()
+        if c2.button("Запомнил, дальше →", type="primary", key=f"intro_next_{pos}", width="stretch"):
+            intro["pos"] += 1
+            st.rerun()
+
+
 # ---------------- вкладка ----------------
 
 def render(highlight_color: str):
@@ -352,11 +622,11 @@ def render(highlight_color: str):
     c3.metric("Выучено", sum(e.status == "mastered" for e in entries))
 
     mode = st.radio("Режим", MODES, horizontal=True, key="lesson_mode", label_visibility="collapsed")
-    if mode == MODES[0]:
-        _flashcards(highlight_color)
-    elif mode == MODES[1]:
-        _quiz(highlight_color)
-    elif mode == MODES[2]:
-        _create_from_video()
-    else:
-        _decks()
+    {
+        MODES[0]: lambda: _intro(highlight_color),
+        MODES[1]: lambda: _flashcards(highlight_color),
+        MODES[2]: lambda: _typing(highlight_color),
+        MODES[3]: lambda: _quiz(highlight_color),
+        MODES[4]: _create_from_video,
+        MODES[5]: _decks,
+    }[mode]()

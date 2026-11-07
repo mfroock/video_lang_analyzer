@@ -4,6 +4,7 @@
 перед проверкой `in vocab`.
 """
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 
@@ -27,6 +28,12 @@ class AnnotatedSubtitle:
             if known and w not in seen:
                 seen.append(w)
         return seen
+
+
+def norm_word(word: str) -> str:
+    """'Qué' -> 'que': нижний регистр и без диакритики (ñ тоже станет n — для сравнения это ок)."""
+    decomposed = unicodedata.normalize("NFD", word.lower())
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
 
 
 def tokenize(text: str) -> list[tuple[str, bool]]:

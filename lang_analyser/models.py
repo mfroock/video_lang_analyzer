@@ -54,3 +54,13 @@ class Deck:
     created_at: str
     word_count: int = 0
     due_count: int = 0
+
+
+@dataclass(frozen=True)
+class Text:
+    id: int
+    title: str
+    body: str
+    language: str
+    is_sample: bool
+    created_at: str

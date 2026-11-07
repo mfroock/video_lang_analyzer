@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from . import config, lessons
-from .models import STATUSES, Deck, Example, Subtitle, Video, VocabEntry
+from .models import STATUSES, Deck, Example, Subtitle, Text, Video, VocabEntry
 
 # ---------- пути к файлам ----------
 
@@ -362,3 +362,33 @@ def all_phrases(conn):
         "FROM subtitles s JOIN videos v ON v.id = s.video_id ORDER BY s.video_id, s.start_sec"
     ).fetchall()
     return [Phrase(r[0], r[1], r[2], r[3], r[4]) for r in rows]
+
+
+
+# ---------- тексты ----------
+
+def _text(r) -> Text:
+    return Text(r["id"], r["title"], r["body"], r["language"], bool(r["is_sample"]), r["created_at"])
+
+
+def add_text(conn, title: str, body: str, is_sample: bool = False) -> int:
+    title, body = (title or "").strip(), (body or "").strip()
+    if not body:
+        raise ValueError("Пустой текст")
+    return conn.execute(
+        "INSERT INTO texts(title, body, is_sample) VALUES (?, ?, ?)",
+        (title or body.splitlines()[0][:60], body, int(is_sample)),
+    ).lastrowid
+
+
+def list_texts(conn) -> list[Text]:
+    return [_text(r) for r in conn.execute("SELECT * FROM texts ORDER BY is_sample DESC, id")]
+
+
+def get_text(conn, text_id: int) -> Optional[Text]:
+    row = conn.execute("SELECT * FROM texts WHERE id = ?", (text_id,)).fetchone()
+    return _text(row) if row else None
+
+
+def delete_text(conn, text_id: int) -> None:
+    conn.execute("DELETE FROM texts WHERE id = ?", (text_id,))

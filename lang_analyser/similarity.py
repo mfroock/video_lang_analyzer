@@ -3,25 +3,18 @@
 Чистая логика, без БД и Streamlit. Индекс строится по всем субтитрам библиотеки.
 """
 import math
-import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Optional
 
 from .lessons import SPANISH_STOPWORDS
-from .matching import tokenize
+from .matching import norm_word, tokenize
 
 NOISE_REPEATS = 5      # фраза, повторённая в одном видео столько раз, — мусор (галлюцинации Whisper и т.п.)
 MIN_SCORE = 0.5
 MIN_SHARED = 2         # минимум общих значимых слов (если фразы не совпадают целиком)
 
-_STOP = frozenset(unicodedata.normalize("NFD", w).encode("ascii", "ignore").decode() for w in SPANISH_STOPWORDS)
-
-
-def norm_word(word: str) -> str:
-    """'Qué' -> 'que': нижний регистр и без диакритики (ñ тоже станет n — для сравнения это ок)."""
-    decomposed = unicodedata.normalize("NFD", word.lower())
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+_STOP = frozenset(norm_word(w) for w in SPANISH_STOPWORDS)
 
 
 def terms_of(text: str) -> list[str]:
@@ -71,8 +64,10 @@ class PhraseIndex:
         self.vectors = [self._vector(tf) for tf in tfs]
 
         self.postings: dict[str, list[int]] = defaultdict(list)   # только значимые слова
+        self.word_docs: dict[str, list[int]] = defaultdict(list)  # все слова — для «где звучит слово»
         for i, tf in enumerate(tfs):
             for t in tf:
+                self.word_docs[t].append(i)
                 if t not in _STOP:
                     self.postings[t].append(i)
 
@@ -121,3 +116,35 @@ class PhraseIndex:
             if len(result) >= limit:
                 break
         return result
+
+    def has_word(self, word: str) -> bool:
+        return norm_word(word) in self.word_docs
+
+    def occurrences(self, word: str, limit: int = 5) -> list[Match]:
+        """Фразы из фильмов с этим словом: без повторов текста, фразы «удобной» длины первыми,
+        по очереди из разных фильмов."""
+        key = norm_word(word)
+        by_video: dict[int, list[int]] = defaultdict(list)
+        seen = set()
+        for i in sorted(self.word_docs.get(key, ()),
+                        key=lambda i: (not 15 <= len(self.docs[i].text) <= 100, self.docs[i].start)):
+            if self.norm[i] in seen:
+                continue
+            seen.add(self.norm[i])
+            by_video[self.docs[i].video_id].append(i)
+        picked, queues = [], [q for _, q in sorted(by_video.items())]
+        while queues and len(picked) < limit:
+            for q in list(queues):
+                if q and len(picked) < limit:
+                    picked.append(q.pop(0))
+                if not q:
+                    queues.remove(q)
+        result = []
+        for i in picked:
+            doc = self.docs[i]
+            tokens = [(part, is_word and norm_word(part) == key) for part, is_word in tokenize(doc.text)]
+            result.append(Match(doc, 1.0, tokens))
+        return result
+
+    def occurrence_count(self, word: str) -> int:
+        return len(self.word_docs.get(norm_word(word), ()))

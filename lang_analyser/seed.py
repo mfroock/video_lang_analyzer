@@ -49,6 +49,29 @@ def seed(conn, sample_dir: Path | None = None, vocab_file: Path | None = None) -
     return True
 
 
+TEXTS_SEED_FLAG = "seeded_texts"
+
+SAMPLE_TEXT_TITLE = "Una noche en las calles (демо)"
+SAMPLE_TEXT = """Era una noche fría en las calles de la ciudad. Cuatro amigos caminaban sin hacer ruido.
+—¿Qué estamos haciendo aquí? —preguntó el más pequeño.
+—Tranquilo. Nadie nos va a ver —dijo su hermano—. ¡Por aquí!
+Bajaron por una escalera vieja. Abajo todo estaba oscuro y olía a humo.
+—Nunca debimos ir allá —pensó él, pero no dijo nada.
+De pronto escucharon pasos. Alguien gritó: «¡Oigan, abran la puerta!»
+—¿Todos están bien? —preguntó la hermana mayor.
+Al final todos volvieron a casa. Teníamos un trato: nadie habla de esta noche.
+"""
+
+
+def seed_texts(conn) -> bool:
+    """Демо-текст для вкладки «Тексты» — с фразами, которые звучат в демо-сериях."""
+    if repository.get_meta(conn, TEXTS_SEED_FLAG):
+        return False
+    repository.add_text(conn, SAMPLE_TEXT_TITLE, SAMPLE_TEXT, is_sample=True)
+    repository.set_meta(conn, TEXTS_SEED_FLAG, "1")
+    return True
+
+
 LESSONS_SEED_FLAG = "seeded_lessons"
 
 

@@ -245,6 +245,9 @@
   document.documentElement.style.setProperty("--hl", HL);
   video.src = DATA.videoUrl;
   subBox.style.fontSize = DATA.fontSize + "px";
+  if (DATA.startTime != null) {     // пришли по ссылке «открыть в плеере на этом моменте»
+    video.addEventListener("loadedmetadata", () => { video.currentTime = DATA.startTime; }, { once: true });
+  }
 
   // subs: [{start, end, tokens: [[text, known], ...]}], отсортированы по start
   const subs = DATA.subtitles;

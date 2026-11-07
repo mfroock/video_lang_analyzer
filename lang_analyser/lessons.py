@@ -3,12 +3,13 @@
 Только чистые функции — без БД и Streamlit, чтобы их легко было тестировать.
 """
 import random
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from .matching import tokenize
+from .matching import norm_word, tokenize
 from .models import Subtitle
 
 # ---------- интервальные повторения ----------
@@ -72,6 +73,36 @@ oh eh ah uh mm hmm ok
 """.split())
 
 
+NOISE_REPEATS = 5   # строка, повторённая в видео столько раз, — мусор (галлюцинации Whisper и т.п.)
+
+
+def clean_subtitles(subtitles: list[Subtitle], repeats: int = NOISE_REPEATS) -> list[Subtitle]:
+    """Убирает строки-повторы вроде «¡Suscríbete al canal!», которые Whisper «слышит» в музыке."""
+    key = lambda s: " ".join(norm_word(p) for p, w in tokenize(s.text) if w)
+    counts = Counter(key(s) for s in subtitles)
+    return [s for s in subtitles if key(s) and counts[key(s)] < repeats]
+
+
+_SENTENCE_END = re.compile(r"[.!?¿¡…:\-—\"«]\s*$")
+
+
+def proper_nouns(subtitles: list[Subtitle]) -> set[str]:
+    """Слова, которые ни разу не встречаются со строчной буквы, но бывают с заглавной
+    в середине фразы, — скорее всего имена (Jace, Vander, Piltover)."""
+    lower_seen, mid_capital = set(), set()
+    for sub in subtitles:
+        before = ""
+        for part, is_word in tokenize(sub.text):
+            if is_word:
+                w = part.lower()
+                if part[0].islower():
+                    lower_seen.add(w)
+                elif before.strip() and not _SENTENCE_END.search(before):
+                    mid_capital.add(w)
+            before += part
+    return mid_capital - lower_seen
+
+
 def word_frequencies(subtitles: list[Subtitle]) -> Counter:
     counter = Counter()
     for sub in subtitles:
@@ -111,11 +142,14 @@ def candidate_words(
     hide_stopwords: bool = True,
     min_len: int = 2,
     limit: int = 300,
+    hide_names: bool = True,
 ) -> list[Candidate]:
+    subtitles = clean_subtitles(subtitles)
     freq = word_frequencies(subtitles)
+    names = proper_nouns(subtitles) if hide_names else set()
     result = []
     for word, count in freq.most_common():
-        if len(word) < min_len or (hide_stopwords and word in SPANISH_STOPWORDS):
+        if len(word) < min_len or (hide_stopwords and word in SPANISH_STOPWORDS) or word in names:
             continue
         in_vocab = word in vocab
         if (mode == "new" and in_vocab) or (mode == "known" and not in_vocab):
@@ -195,3 +229,92 @@ def build_quiz(cards, examples_by_word: dict, pool, n: int = 10, seed: Optional[
         if len(questions) >= n:
             break
     return questions
+
+
+# ---------- ввод ответа с допуском опечаток ----------
+
+def edit_distance(a: str, b: str) -> int:
+    """Дамерау–Левенштейн (OSA): перестановка соседних букв — одна ошибка ('caminra' ~ 'caminar')."""
+    d = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i in range(len(a) + 1):
+        d[i][0] = i
+    for j in range(len(b) + 1):
+        d[0][j] = j
+    for i in range(1, len(a) + 1):
+        for j in range(1, len(b) + 1):
+            cost = a[i - 1] != b[j - 1]
+            d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1)
+    return d[-1][-1]
+
+
+def allowed_typos(word: str) -> int:
+    n = len(word)
+    return 0 if n <= 3 else 1 if n <= 7 else 2
+
+
+def check_answer(given: str, correct: str, other_words=()) -> str:
+    """exact — точно; accent — ошибка только в ударениях/ñ; typo — 1–2 опечатки (по длине слова);
+    wrong — неверно. accent и typo засчитываются как верный ответ.
+    other_words — известные слова: если введено другое существующее слово ('casa' вместо 'cosa'),
+    это не опечатка, а ошибка."""
+    g = " ".join((given or "").lower().split())
+    c = " ".join((correct or "").lower().split())
+    if not g:
+        return "wrong"
+    if g == c:
+        return "exact"
+    gn, cn = norm_word(g), norm_word(c)
+    if gn == cn:
+        return "accent"
+    if gn in {norm_word(w) for w in other_words}:
+        return "wrong"
+    if edit_distance(gn, cn) <= allowed_typos(cn):
+        return "typo"
+    return "wrong"
+
+
+def is_correct(verdict: str) -> bool:
+    return verdict in ("exact", "accent", "typo")
+
+
+def hint(word: str, revealed: int = 1) -> str:
+    """'aquí' -> 'a _ _ _'"""
+    return " ".join(ch if i < revealed or not ch.isalpha() else "_" for i, ch in enumerate(word))
+
+
+# ---------- вводный урок перед просмотром ----------
+
+@dataclass(frozen=True)
+class IntroWord:
+    word: str
+    count: int
+    status: str                    # new | learning
+    translation: Optional[str]
+
+
+def intro_words(
+    subtitles: list[Subtitle],
+    vocab: dict,                   # слово -> VocabEntry (или объект с .status/.translation)
+    limit: int = 15,
+    min_count: int = 2,
+    include_learning: bool = True,
+) -> list[IntroWord]:
+    """Частые в фильме слова, которые ещё не выучены: новые и (по желанию) те, что в процессе."""
+    subtitles = clean_subtitles(subtitles)
+    names = proper_nouns(subtitles)
+    result = []
+    for word, count in word_frequencies(subtitles).most_common():
+        if count < min_count:
+            break
+        if len(word) < 3 or word in SPANISH_STOPWORDS or word in names:
+            continue
+        entry = vocab.get(word)
+        if entry is not None and (entry.status == "mastered" or not include_learning):
+            continue
+        result.append(IntroWord(word, count, "learning" if entry else "new",
+                                entry.translation if entry else None))
+        if len(result) >= limit:
+            break
+    return result

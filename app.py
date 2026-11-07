@@ -14,6 +14,7 @@ from lang_analyser.player import render_player
 from lang_analyser.similarity import PhraseIndex
 from lang_analyser.subtitles import parse_srt, parse_vocab_entries
 from ui import lesson
+from ui import texts as texts_tab
 
 st.set_page_config(page_title="Умные Субтитры", page_icon="🎬", layout="wide")
 
@@ -68,12 +69,30 @@ font_size = st.sidebar.slider("Размер шрифта субтитров (px)
 
 show_flash()
 
-tab_player, tab_lesson, tab_library, tab_vocab = st.tabs(
-    ["▶️ Просмотр", "🎓 Урок", "📚 Библиотека", "📖 Словарь"]
-)
+TABS = ["▶️ Просмотр", "🎓 Урок", "📄 Тексты", "📚 Библиотека", "📖 Словарь"]
+
+# Переход «открыть фильм на этом моменте»: из урока (_goto) или по ссылке ?video=ID&t=SEC (из текстов)
+qp_video, qp_time = st.query_params.get("video"), st.query_params.get("t")
+if qp_video and qp_video.isdigit() and st.session_state.get("_qp_done") != (qp_video, qp_time):
+    st.session_state["_qp_done"] = (qp_video, qp_time)
+    st.session_state["_goto"] = {
+        "tab": TABS[0], "video": int(qp_video),
+        "t": float(qp_time) if qp_time and qp_time.replace(".", "", 1).isdigit() else None,
+    }
+goto = st.session_state.pop("_goto", None)
+if goto:
+    st.session_state["main_tab"] = goto["tab"]
+    if goto.get("video") is not None:
+        st.session_state["player_video"] = goto["video"]
+    st.session_state["player_start"] = (goto.get("video"), goto.get("t"))
+
+tab_player, tab_lesson, tab_texts, tab_library, tab_vocab = st.tabs(TABS, key="main_tab", on_change="rerun")
 
 with tab_lesson:
     lesson.render(highlight_color)
+
+with tab_texts:
+    texts_tab.render(get_phrase_index(), highlight_color, font_size)
 
 
 # ---------------- Просмотр ----------------
@@ -86,10 +105,13 @@ with tab_player:
         st.info("💡 Библиотека пуста — добавьте видео во вкладке «Библиотека».")
     else:
         by_id = {v.id: v for v in videos}
+        if st.session_state.get("player_video") not in by_id:
+            st.session_state.pop("player_video", None)
         video_id = st.selectbox(
             "Видео",
             list(by_id),
             format_func=lambda i: by_id[i].title + ("  · демо" if by_id[i].is_sample else ""),
+            key="player_video",
         )
         video = by_id[video_id]
         video_path = repository.to_absolute_path(video.file_path)
@@ -106,9 +128,12 @@ with tab_player:
         annotated = annotate(subtitles, vocab)
         index = get_phrase_index()
         similar = [index.similar(s.text, exclude_video=video.id) for s in subtitles]
+        # стартовая секунда — только если перешли «на момент» именно в этот фильм
+        start_video, start_time = st.session_state.get("player_start") or (None, None)
         st.iframe(
             render_player(bootstrap.video_url(video.id), annotated, highlight_color, font_size,
-                          similar=similar, video_url_for=bootstrap.video_url),
+                          similar=similar, video_url_for=bootstrap.video_url,
+                          start_time=start_time if start_video == video.id else None),
             height=700,  # видео слева, лента моментов справа; высота видео подстраивается под фрейм
         )
 
