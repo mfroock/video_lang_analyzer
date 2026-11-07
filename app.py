@@ -1,4 +1,5 @@
 """Streamlit UI. Вся логика и работа с БД — в пакете lang_analyser."""
+import html
 import sqlite3
 import uuid
 from pathlib import Path
@@ -10,6 +11,7 @@ from lang_analyser import bootstrap, config, db, repository
 from lang_analyser.matching import annotate, known_word_stats
 from lang_analyser.models import STATUSES
 from lang_analyser.player import render_player
+from lang_analyser.similarity import PhraseIndex
 from lang_analyser.subtitles import parse_srt, parse_vocab_entries
 from ui import lesson
 
@@ -35,6 +37,18 @@ def show_flash():
     if "_flash" in st.session_state:
         kind, message = st.session_state.pop("_flash")
         getattr(st, kind)(message)
+
+
+@st.cache_resource(show_spinner=False, max_entries=2)
+def phrase_index(signature) -> PhraseIndex:
+    """Индекс похожих фраз по всей библиотеке; пересобирается, когда меняются субтитры."""
+    with db.session() as conn:
+        return PhraseIndex(repository.all_phrases(conn))
+
+
+def get_phrase_index() -> PhraseIndex:
+    with db.session() as conn:
+        return phrase_index(repository.subtitles_signature(conn))
 
 
 def read_text(uploaded) -> str:
@@ -90,8 +104,11 @@ with tab_player:
             st.warning("У этого видео нет субтитров — загрузите .srt во вкладке «Библиотека».")
 
         annotated = annotate(subtitles, vocab)
+        index = get_phrase_index()
+        similar = [index.similar(s.text, exclude_video=video.id) for s in subtitles]
         st.iframe(
-            render_player(bootstrap.video_url(video.id), annotated, highlight_color, font_size),
+            render_player(bootstrap.video_url(video.id), annotated, highlight_color, font_size,
+                          similar=similar, video_url_for=bootstrap.video_url),
             height=700,  # видео слева, лента моментов справа; высота видео подстраивается под фрейм
         )
 
@@ -100,6 +117,27 @@ with tab_player:
         c1.metric("Фраз в субтитрах", len(annotated))
         c2.metric("Фраз со знакомыми словами", sum(1 for s in annotated if s.known_words))
         c3.metric("Знакомых слов из словаря", f"{len(stats)} / {len(vocab)}")
+        st.caption(f"🔁 Фраз, похожих на фразы из других фильмов: {sum(1 for m in similar if m)}")
+
+        with st.expander("🔎 Найти фразу во всех фильмах"):
+            query = st.text_input("Фраза или слова", key="phrase_search",
+                                  placeholder="например: ¿qué estamos haciendo aquí?")
+            if query.strip():
+                hits = index.similar(query, limit=15, min_score=0.25, min_shared=1)
+                if not hits:
+                    st.caption("Ничего похожего не нашлось.")
+                for n, m in enumerate(hits):
+                    p = m.phrase
+                    text = "".join(
+                        f"<b style='color:{highlight_color}'>{html.escape(t)}</b>" if shared else html.escape(t)
+                        for t, shared in m.tokens
+                    )
+                    st.markdown(
+                        f"«{text}»<br><span style='font-size:12px;opacity:.65'>🎬 {html.escape(p.video_title)}"
+                        f" · {lesson.fmt_time(p.start)} · сходство {round(m.score * 100)}%</span>",
+                        unsafe_allow_html=True,
+                    )
+                    lesson.clip_button(p.video_id, p.start, p.end, key=f"search_{n}_{p.video_id}_{p.start}")
 
 
 # ---------------- Библиотека ----------------

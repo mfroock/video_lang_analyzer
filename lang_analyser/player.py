@@ -1,7 +1,10 @@
 """Сборка HTML плеера из шаблона ui/player.html."""
 import json
+from typing import Callable, Optional
+
 from . import config
 from .matching import AnnotatedSubtitle
+from .similarity import Match
 
 TEMPLATE_PATH = config.ROOT / "ui" / "player.html"
 PLACEHOLDER = "__PLAYER_DATA__"
@@ -16,14 +19,33 @@ def _safe_json(data) -> str:
     return json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
 
 
-def render_player(video_url: str, subtitles: list[AnnotatedSubtitle], highlight_color: str, font_size: int) -> str:
+def _match_json(m: Match, video_url_for: Callable[[int], str]) -> dict:
+    p = m.phrase
+    return {
+        "videoUrl": video_url_for(p.video_id), "title": p.video_title,
+        "start": p.start, "end": p.end, "score": m.score,
+        "tokens": [[t, shared] for t, shared in m.tokens],
+    }
+
+
+def render_player(
+    video_url: str,
+    subtitles: list[AnnotatedSubtitle],
+    highlight_color: str,
+    font_size: int,
+    similar: Optional[list[list[Match]]] = None,          # similar[i] — похожие фразы для subtitles[i]
+    video_url_for: Optional[Callable[[int], str]] = None,
+) -> str:
+    items = []
+    for i, s in enumerate(subtitles):
+        item = {"start": s.start, "end": s.end, "tokens": [[t, k] for t, k in s.tokens]}
+        if similar and similar[i] and video_url_for:
+            item["similar"] = [_match_json(m, video_url_for) for m in similar[i]]
+        items.append(item)
     data = {
         "videoUrl": video_url,
         "highlightColor": highlight_color,
         "fontSize": int(font_size),
-        "subtitles": [
-            {"start": s.start, "end": s.end, "tokens": [[t, k] for t, k in s.tokens]}
-            for s in subtitles
-        ],
+        "subtitles": items,
     }
     return _template().replace(PLACEHOLDER, _safe_json(data))

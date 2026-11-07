@@ -17,7 +17,7 @@ def _flash(message, kind="success"):
     st.session_state["_flash"] = (kind, message)
 
 
-def _fmt_time(sec: float) -> str:
+def fmt_time(sec: float) -> str:
     s = int(sec)
     h, m = divmod(s // 60, 60)
     return f"{h}:{m:02d}:{s % 60:02d}" if h else f"{m}:{s % 60:02d}"
@@ -46,12 +46,12 @@ def _example_block(ex, word, color):
     st.markdown(
         f'<div style="border-left:3px solid {color};padding:6px 12px;margin:6px 0;font-size:18px">'
         f'«{_highlight(ex.text, word, color)}»</div>'
-        f'<div style="font-size:12px;opacity:.6;padding-left:15px">🎬 {html.escape(ex.video_title)} · {_fmt_time(ex.start)}</div>',
+        f'<div style="font-size:12px;opacity:.6;padding-left:15px">🎬 {html.escape(ex.video_title)} · {fmt_time(ex.start)}</div>',
         unsafe_allow_html=True,
     )
 
 
-def _clip(video_id, start, end, key):
+def clip_button(video_id, start, end, key):
     """Кнопка «послушать в фильме»: короткий фрагмент через локальный медиасервер."""
     flag = f"clip_{key}"
     if st.button("🎬 Послушать фразу в фильме", key=f"btn_{flag}"):
@@ -145,7 +145,7 @@ def _flashcards(color):
         for other in examples[1:]:
             _example_block(other, card.word, color)
         if ex:
-            _clip(ex.video_id, ex.start, ex.end, key=f"fc_{card.id}_{pos}")
+            clip_button(ex.video_id, ex.start, ex.end, key=f"fc_{card.id}_{pos}")
 
         cols = st.columns(3)
         for col, grade in zip(cols, lessons.GRADES):
@@ -223,7 +223,7 @@ def _quiz(color):
             st.error(f"Неверно. Правильный ответ: **{q.answer}**")
         if q.example:
             st.markdown(f"«{_highlight(q.example['text'], q.word, color)}»", unsafe_allow_html=True)
-            _clip(q.example["video_id"], q.example["start"], q.example["end"], key=f"quiz_{pos}")
+            clip_button(q.example["video_id"], q.example["start"], q.example["end"], key=f"quiz_{pos}")
         if st.button("Дальше →", type="primary", key=f"quiz_next_{pos}"):
             quiz["pos"] += 1
             quiz["answered"] = None

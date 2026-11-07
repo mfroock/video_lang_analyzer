@@ -343,3 +343,22 @@ def create_cards_from_video(conn, video_id: int, items: Iterable[tuple[str, Opti
             add_example(conn, word_id, video_id, sub.start, sub.end, sub.text)
     added = add_words_to_deck(conn, deck_id, word_ids)
     return {"deck_id": deck_id, "words": len(word_ids), "added_to_deck": added}
+
+
+def subtitles_signature(conn) -> tuple:
+    """Дешёвый «отпечаток» всех субтитров и названий — ключ кэша индекса похожих фраз."""
+    subs = conn.execute(
+        "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(length(text)), 0) FROM subtitles"
+    ).fetchone()
+    titles = conn.execute("SELECT group_concat(id || ':' || title, '|') FROM videos").fetchone()[0]
+    return tuple(subs) + (titles or "",)
+
+
+def all_phrases(conn):
+    """Все фразы библиотеки для индекса похожих фраз."""
+    from .similarity import Phrase
+    rows = conn.execute(
+        "SELECT s.video_id, v.title, s.start_sec, s.end_sec, s.text "
+        "FROM subtitles s JOIN videos v ON v.id = s.video_id ORDER BY s.video_id, s.start_sec"
+    ).fetchall()
+    return [Phrase(r[0], r[1], r[2], r[3], r[4]) for r in rows]

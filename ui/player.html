@@ -58,6 +58,59 @@
   }
   #debug.hit { background: #1d2b21; border-color: #2ecc71; color: #a2ffc2; }
   #debug.miss { background: #222; border-color: #555; color: #aaa; }
+  #debug-row { display: flex; gap: 8px; align-items: stretch; margin-top: 8px; }
+  #debug-row #debug { flex: 1; min-width: 0; margin-top: 0; }
+
+  /* ---- похожие фразы в других фильмах ---- */
+  .sim-btn {
+    border: 1px solid #3b4a6b; background: #1a2233; color: #9cc0ff; border-radius: 6px;
+    padding: 0 10px; font: 12px sans-serif; cursor: pointer; white-space: nowrap; flex-shrink: 0;
+  }
+  .sim-btn:hover { background: #22304a; color: #fff; }
+  .sim-btn[hidden] { display: none; }
+  .pill .sim {
+    margin-left: auto; flex-shrink: 0; align-self: center;
+    border: 1px solid #3b4a6b; background: #1a2233; color: #9cc0ff;
+    border-radius: 999px; padding: 0 7px; font-size: 11px; line-height: 18px;
+  }
+  .pill .sim:hover { background: #22304a; color: #fff; }
+
+  #main { position: relative; }
+  #sim-pop {
+    position: absolute; left: 8px; right: 8px; top: 8px; max-height: calc(100% - 16px);
+    display: flex; flex-direction: column; z-index: 5;
+    background: rgba(22, 26, 34, .97); border: 1px solid #3b4a6b; border-radius: 10px;
+    box-shadow: 0 8px 30px #000a; overflow: hidden;
+  }
+  #sim-pop[hidden] { display: none; }
+  #sim-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #2a2f3a; }
+  #sim-head h4 { flex: 1; margin: 0; font-size: 14px; color: #ddd; }
+  #sim-close {
+    width: 26px; height: 26px; border: 0; border-radius: 6px; background: transparent;
+    color: #9aa3b5; font-size: 18px; cursor: pointer; line-height: 1;
+  }
+  #sim-close:hover { background: #222834; color: #fff; }
+  #sim-origin { padding: 8px 12px; font-size: 14px; color: #bbb; border-bottom: 1px solid #2a2f3a; }
+  #sim-origin .time { font-family: monospace; color: #8a93a6; margin-right: 6px; }
+  #sim-clip-wrap { padding: 8px 12px 0; }
+  #sim-clip-wrap[hidden] { display: none; }
+  #sim-clip { max-height: 200px; }
+  #sim-list { overflow-y: auto; padding: 6px 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+  .sim-item {
+    display: flex; gap: 10px; align-items: center; padding: 7px 8px; border-radius: 8px;
+    border: 1px solid transparent;
+  }
+  .sim-item:hover { background: #1f2533; }
+  .sim-item.active { border-color: #3b4a6b; background: #1a2233; }
+  .sim-item .body { flex: 1; min-width: 0; }
+  .sim-item .meta { font-size: 12px; color: #8a93a6; margin-bottom: 2px; }
+  .sim-item .text { font-size: 14.5px; line-height: 1.35; color: #eee; }
+  .sim-item .shared { color: #9cc0ff; font-weight: 600; }
+  .sim-item .play {
+    flex-shrink: 0; border: 0; border-radius: 999px; background: #2b6cb0; color: #fff;
+    padding: 5px 12px; font-size: 12px; cursor: pointer;
+  }
+  .sim-item .play:hover { background: #3182ce; }
 
   /* ---- панель ---- */
   #panel-head { padding: 10px 12px; border-bottom: 1px solid #2a2f3a; flex-shrink: 0; }
@@ -130,7 +183,21 @@
   <div id="main">
     <video id="video" controls preload="metadata"></video>
     <div id="subs">Запустите плеер для отображения умных субтитров...</div>
-    <div id="debug">🔍 Совпадения в кадре: пока нет текста</div>
+    <div id="debug-row">
+      <div id="debug">🔍 Совпадения в кадре: пока нет текста</div>
+      <button id="sim-now" class="sim-btn" type="button" hidden title="Похожие фразы в других фильмах"></button>
+    </div>
+
+    <!-- карточка «похожие фразы в других фильмах» поверх видео -->
+    <div id="sim-pop" hidden>
+      <div id="sim-head">
+        <h4>🔁 Похожие фразы в других фильмах</h4>
+        <button id="sim-close" type="button" title="Закрыть">×</button>
+      </div>
+      <div id="sim-origin"></div>
+      <div id="sim-clip-wrap" hidden><video id="sim-clip" controls></video></div>
+      <div id="sim-list" class="scroll"></div>
+    </div>
   </div>
 
   <aside id="side">
@@ -240,6 +307,11 @@
     if (index === currentSub) return;
     currentSub = index;
 
+    const sim = index >= 0 ? (subs[index].similar || []) : [];
+    simNowBtn.hidden = !sim.length;
+    simNowBtn.textContent = `🔁 ${sim.length} в других фильмах`;
+    simNowBtn.onclick = () => openSimilar(index);
+
     if (index < 0) {
       subBox.innerHTML = "&nbsp;";
       debugBox.className = "";
@@ -311,6 +383,15 @@
       const text = document.createElement("span");
       fillTokens(text, sub.tokens);
       pill.append(time, text);
+      if (sub.similar && sub.similar.length) {
+        const badge = document.createElement("span");
+        badge.className = "sim";
+        badge.setAttribute("role", "button");
+        badge.title = "Похожие фразы в других фильмах";
+        badge.textContent = `🔁 ${sub.similar.length}`;
+        badge.onclick = e => { e.stopPropagation(); openSimilar(index); };
+        pill.appendChild(badge);
+      }
       pill.onclick = () => {
         video.currentTime = sub.start;
         video.play().catch(() => {});
@@ -380,6 +461,103 @@
   let startCollapsed = false;
   try { startCollapsed = localStorage.getItem(STORE_KEY) === "1"; } catch (e) {}
   setCollapsed(startCollapsed, false);
+
+  // ---------- похожие фразы в других фильмах ----------
+
+  const simPop = document.getElementById("sim-pop");
+  const simOrigin = document.getElementById("sim-origin");
+  const simList = document.getElementById("sim-list");
+  const simClipWrap = document.getElementById("sim-clip-wrap");
+  const simClip = document.getElementById("sim-clip");
+  let clipEnd = null;
+
+  function fillShared(el, tokens) {
+    el.replaceChildren();
+    for (const [text, shared] of tokens) {
+      if (shared) {
+        const b = document.createElement("span");
+        b.className = "shared";
+        b.textContent = text;
+        el.appendChild(b);
+      } else {
+        el.appendChild(document.createTextNode(text));
+      }
+    }
+  }
+
+  function stopClip() {
+    simClip.pause();
+    clipEnd = null;
+  }
+
+  function playClip(m, itemEl) {
+    video.pause();
+    for (const el of simList.querySelectorAll(".sim-item.active")) el.classList.remove("active");
+    itemEl.classList.add("active");
+    simClipWrap.hidden = false;
+    const start = Math.max(0, m.start - 0.3);
+    clipEnd = m.end + 0.5;
+    const go = () => { simClip.currentTime = start; simClip.play().catch(() => {}); };
+    if (simClip.dataset.src !== m.videoUrl) {
+      simClip.dataset.src = m.videoUrl;
+      simClip.src = m.videoUrl;
+      simClip.addEventListener("loadedmetadata", go, { once: true });
+    } else {
+      go();
+    }
+  }
+
+  simClip.addEventListener("timeupdate", () => {
+    if (clipEnd !== null && simClip.currentTime >= clipEnd) stopClip();
+  });
+
+  function openSimilar(index) {
+    const sub = subs[index];
+    if (!sub || !sub.similar) return;
+    stopClip();
+    simClipWrap.hidden = true;
+
+    simOrigin.replaceChildren();
+    const t = document.createElement("span");
+    t.className = "time";
+    t.textContent = formatTime(sub.start);
+    const txt = document.createElement("span");
+    fillTokens(txt, sub.tokens);
+    simOrigin.append(t, "«", txt, "»");
+
+    simList.replaceChildren();
+    for (const m of sub.similar) {
+      const item = document.createElement("div");
+      item.className = "sim-item";
+      const body = document.createElement("div");
+      body.className = "body";
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = `🎬 ${m.title} · ${formatTime(m.start)} · сходство ${Math.round(m.score * 100)}%`;
+      const text = document.createElement("div");
+      text.className = "text";
+      fillShared(text, m.tokens);
+      body.append(meta, text);
+      const play = document.createElement("button");
+      play.className = "play";
+      play.type = "button";
+      play.textContent = "▶ Послушать";
+      play.onclick = () => playClip(m, item);
+      item.append(body, play);
+      simList.appendChild(item);
+    }
+    simPop.hidden = false;
+  }
+
+  function closeSimilar() {
+    stopClip();
+    simPop.hidden = true;
+  }
+
+  const simNowBtn = document.getElementById("sim-now");
+  document.getElementById("sim-close").onclick = closeSimilar;
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeSimilar(); });
+  video.addEventListener("play", () => { if (!simPop.hidden) stopClip(); });
 
   // ---------- синхронизация с видео ----------
 
