@@ -1,5 +1,6 @@
 streamlit>=1.40
 openai-whisper
+simplemma
 
 # dev
 pytest>=8
