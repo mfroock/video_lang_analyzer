@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from subtitles import parse_srt, parse_vocab, to_seconds
+from lang_analyser.subtitles import parse_srt, parse_vocab, to_seconds
 
 SAMPLE_SRT = """1
 00:00:01,000 --> 00:00:03,500

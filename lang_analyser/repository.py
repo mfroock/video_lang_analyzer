@@ -98,6 +98,11 @@ def get_subtitles(conn, video_id: int) -> list[Subtitle]:
     return [Subtitle(r["position"], r["start_sec"], r["end_sec"], r["text"]) for r in rows]
 
 
+def subtitle_durations(conn) -> dict[int, float]:
+    """video_id -> конец последней фразы (сек): приблизительная длительность без чтения видео."""
+    return {r[0]: r[1] for r in conn.execute("SELECT video_id, MAX(end_sec) FROM subtitles GROUP BY video_id")}
+
+
 # ---------- vocabulary ----------
 
 def _normalize_word(word: str) -> str:
@@ -227,6 +232,18 @@ def import_words(conn, entries: Iterable[tuple[str, Optional[str]]]) -> int:
         )
     after = conn.execute("SELECT COUNT(*) FROM vocabulary").fetchone()[0]
     return after - before
+
+
+def mark_known(conn, words: Iterable[str], status: str = "mastered") -> int:
+    """Добавляет слова в словарь с указанным статусом; уже существующие не трогает.
+    Возвращает число новых слов."""
+    status = _check_status(status)
+    before = conn.execute("SELECT COUNT(*) FROM vocabulary").fetchone()[0]
+    conn.executemany(
+        "INSERT INTO vocabulary(word, status) VALUES (?, ?) ON CONFLICT(word) DO NOTHING",
+        [(w, status) for w in {_normalize_word(w) for w in words} if w],
+    )
+    return conn.execute("SELECT COUNT(*) FROM vocabulary").fetchone()[0] - before
 
 
 # ---------- примеры фраз из фильмов ----------

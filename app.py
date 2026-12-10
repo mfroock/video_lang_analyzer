@@ -14,6 +14,7 @@ from lang_analyser.player import render_player
 from lang_analyser.similarity import PhraseIndex
 from lang_analyser.subtitles import parse_srt, parse_vocab_entries
 from ui import lesson
+from ui import study_plan as plan_tab
 from ui import texts as texts_tab
 
 st.set_page_config(page_title="Умные Субтитры", page_icon="🎬", layout="wide")
@@ -69,7 +70,7 @@ font_size = st.sidebar.slider("Размер шрифта субтитров (px)
 
 show_flash()
 
-TABS = ["▶️ Просмотр", "🎓 Урок", "📄 Тексты", "📚 Библиотека", "📖 Словарь"]
+TABS = ["▶️ Просмотр", "🎓 Урок", "🧭 План", "📄 Тексты", "📚 Библиотека", "📖 Словарь"]
 
 # Переход «открыть фильм на этом моменте»: из урока (_goto) или по ссылке ?video=ID&t=SEC (из текстов)
 qp_video, qp_time = st.query_params.get("video"), st.query_params.get("t")
@@ -86,10 +87,13 @@ if goto:
         st.session_state["player_video"] = goto["video"]
     st.session_state["player_start"] = (goto.get("video"), goto.get("t"))
 
-tab_player, tab_lesson, tab_texts, tab_library, tab_vocab = st.tabs(TABS, key="main_tab", on_change="rerun")
+tab_player, tab_lesson, tab_plan, tab_texts, tab_library, tab_vocab = st.tabs(TABS, key="main_tab", on_change="rerun")
 
 with tab_lesson:
     lesson.render(highlight_color)
+
+with tab_plan:
+    plan_tab.render()
 
 with tab_texts:
     texts_tab.render(get_phrase_index(), highlight_color, font_size)

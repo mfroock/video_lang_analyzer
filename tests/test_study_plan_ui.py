@@ -1,0 +1,75 @@
+"""Smoke-тест вкладки «План» через streamlit.testing (без браузера) на изолированной БД."""
+import shutil
+from pathlib import Path
+
+import pytest
+
+st = pytest.importorskip("streamlit")
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+from lang_analyser import bootstrap, config  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+APP = str(ROOT / "app.py")
+
+
+@pytest.fixture
+def app(monkeypatch, tmp_path):
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    for srt in sorted((ROOT / "sample_videos").glob("*.srt")):
+        shutil.copy(srt, samples / srt.name)
+        (samples / f"{srt.stem}.mp4").write_bytes(b"")          # файл-заглушка: план видео не читает
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "app.db")
+    monkeypatch.setattr(config, "MEDIA_DIR", tmp_path / "media")
+    monkeypatch.setattr(config, "SAMPLE_DIR", samples)
+    monkeypatch.setattr(config, "SAMPLE_VOCAB", ROOT / "sample_words.txt")
+    monkeypatch.setattr(bootstrap, "start_media_server", lambda *a, **k: None)
+    st.cache_resource.clear()
+    yield AppTest.from_file(APP, default_timeout=60)
+    st.cache_resource.clear()
+
+
+def _button(at, label):
+    return next(b for b in at.button if label in b.label)
+
+
+def test_plan_tab_builds_without_errors(app):
+    at = app.run()
+    assert not at.exception
+    assert _button(at, "Построить план").disabled            # ничего не выбрано — кнопка неактивна
+    assert at.session_state["sp_result"] is None if "sp_result" in at.session_state else True
+
+    _button(at, "Все").click().run()
+    assert len(at.multiselect(key="sp_videos").value) == 2
+    assert "sp_result" not in at.session_state                # выбор сам по себе ничего не считает
+
+    _button(at, "Построить план").click().run()
+    assert not at.exception
+    res = at.session_state["sp_result"]
+    assert len(res["corpus"].videos) == 2 and res["fit"] is not None
+    assert any("покрытие известными лексическими токенами" in i.value for i in at.info)
+
+    at.radio(key="sp_mode").set_value("balanced").run()
+    assert not at.exception
+    at.text_input(key="sp_targets").set_value("50, 99.9").run()
+    assert not at.exception
+
+
+def test_plan_tab_lemma_toggle(app):
+    pytest.importorskip("simplemma")
+    at = app.run()
+    _button(at, "Все").click().run()
+    _button(at, "Построить план").click().run()
+    lemmas = at.session_state["sp_result"]
+    assert lemmas["use_lemmas"] and not at.exception
+    assert any("Слово = лемма" in i.value for i in at.info)
+
+    at.toggle(key="sp_lemmas").set_value(False).run()
+    assert any("изменились" in c.value for c in at.caption)       # старый план помечен устаревшим
+    _button(at, "Построить план").click().run()
+    surface = at.session_state["sp_result"]
+    assert not surface["use_lemmas"] and not at.exception
+    # формы сворачиваются: разных единиц с леммами меньше, токенов столько же
+    assert len(lemmas["corpus"].items) < len(surface["corpus"].items)
+    assert lemmas["corpus"].total_tokens == surface["corpus"].total_tokens

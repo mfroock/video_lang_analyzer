@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from media_server import create_server, parse_range, resolve_path
+from lang_analyser.media_server import create_server, parse_range, resolve_path
 
 # ---------- parse_range ----------
 
