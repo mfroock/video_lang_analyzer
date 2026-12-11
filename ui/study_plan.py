@@ -228,7 +228,8 @@ def _results(res, translations):
         "titles": [v.title for v in corpus.videos],
         "tiers": [t.target for t in plan.tiers if t.reachable],
         "items": [{"key": it.key, "count": it.count, "videos": it.videos, "tier": it.tier,
-                   "tr": translations.get(it.key) or "", "forms": list(it.forms), "known": it.key in in_vocab}
+                   "tr": translations.get(it.key) or "", "forms": list(it.forms), "known": it.key in in_vocab,
+                   "cat": st.session_state.get("sp_cats", {}).get(it.key, "")}
                   for it in plan.items],
     }
     if st.button("🎯 Выбрать слова и учить", type="primary", disabled=not plan.items, key="sp_learn_top",
@@ -433,6 +434,36 @@ def _auto_translate(keys):
                                      (f" Без ответа модели: {', '.join(missed)}." if missed else ""))
 
 
+CATEGORIZE_BATCH = 300
+
+
+def _categorize(chosen):
+    """Раскладывает слова по смысловым категориям через Qwen: выбранные + следующие по частоте без категории.
+    shortcut: категории живут только в сессии, не в БД — сохранять, если понадобятся между запусками."""
+    pool = st.session_state["sp_pool"]
+    cats = st.session_state.setdefault("sp_cats", {})
+    by_key = {it["key"]: it for it in pool["items"]}
+    todo = [k for k in dict.fromkeys(list(chosen) + [it["key"] for it in pool["items"]])
+            if k in by_key and k not in cats][:CATEGORIZE_BATCH]
+    if not todo:
+        st.session_state["sp_tr_msg"] = ("info", "Все слова плана уже разложены по категориям.")
+        return
+    try:
+        with st.spinner(f"{config.OLLAMA_MODEL} группирует {len(todo)} слов по смыслу…"):
+            got = translate.categorize_words({k: by_key[k]["tr"] for k in todo})
+    except translate.TranslateError as e:
+        st.session_state["sp_tr_msg"] = ("error", str(e))
+        return
+    cats.update(got)
+    for it in pool["items"]:
+        it["cat"] = cats.get(it["key"], "")
+    st.session_state.setdefault("sp_chosen", {})[pool["ids"]] = list(chosen)
+    st.session_state["sp_pick_rev"] = st.session_state.get("sp_pick_rev", 0) + 1
+    left = sum(1 for it in pool["items"] if it["key"] not in cats)
+    st.session_state["sp_tr_msg"] = ("success", f"Разложено по {len(set(got.values()))} категориям: {len(got)} слов." +
+                                     (f" Ещё без категории: {left} — нажмите снова." if left else ""))
+
+
 @st.dialog("🎯 Слова для изучения", width="large")
 def _picker_dialog():
     pool = st.session_state["sp_pool"]
@@ -451,12 +482,17 @@ def _picker_dialog():
     chosen = initial if value is None else value
     if msg := st.session_state.pop("sp_tr_msg", None):
         getattr(st, msg[0])(msg[1])
-    t1, t2 = st.columns([3, 2], vertical_alignment="center")
+    t1, t2, t3 = st.columns([3, 2, 2], vertical_alignment="center")
     mode = t1.radio("Как проверять", list(CHECK_MODES), format_func=CHECK_MODES.get, horizontal=True,
                     key="sp_check_mode")
     if t2.button(f"🤖 Перевести ({config.OLLAMA_MODEL})", disabled=not chosen, width="stretch",
                  help="Слова без перевода переведёт локальная модель Qwen (Ollama) по фразам из субтитров."):
         _auto_translate(chosen)
+        st.rerun(scope="fragment")
+    if t3.button("🗂 По смыслу", width="stretch",
+                 help=f"Qwen разложит слова плана по темам (до {CATEGORIZE_BATCH} за раз: сначала выбранные, "
+                      "потом самые частые). Слева слова сгруппируются, клик по заголовку — вся группа в «Учить»."):
+        _categorize(chosen)
         st.rerun(scope="fragment")
     st.caption(f"Список сохраняется как набор «{sp.plan_deck_name(pool['titles'])}» — его же можно учить "
                "во вкладке «Урок» (карточки, «Написать слово»). Слова попадут в словарь со статусом «учу».")

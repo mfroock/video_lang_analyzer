@@ -154,3 +154,28 @@ def test_plan_cards_mode_and_qwen_translate_button(app, monkeypatch):
     assert all(q.kind == "translate" for q in at.session_state["sp_quiz"]["questions"])
     md = " ".join(m.value for m in at.markdown)
     assert "[" in md and "#808495" in md                           # чтение кириллицей рядом со словом
+
+
+def test_plan_group_words_by_meaning(app, monkeypatch):
+    from lang_analyser import translate
+    asked = {}
+
+    def fake(items, **kw):
+        asked.update(items)
+        return {k: ("тема-a" if i % 2 else "тема-b") for i, k in enumerate(items)}
+
+    monkeypatch.setattr(translate, "categorize_words", fake)
+    at = app.run()
+    _button(at, "Все").click().run()
+    _button(at, "Построить план").click().run()
+    pool = at.session_state["sp_pool"]
+    keys = [it["key"] for it in pool["items"]][-2:]
+    at.session_state["sp_chosen"] = {pool["ids"]: keys}
+
+    _button(at, "Выбрать слова и учить").click().run()
+    _button(at, "По смыслу").click().run()
+    assert not at.exception
+    assert list(asked)[:2] == keys                                  # сначала выбранные слова
+    items = at.session_state["sp_pool"]["items"]
+    assert {it["cat"] for it in items if it["key"] in asked} == {"тема-a", "тема-b"}
+    assert at.session_state["sp_chosen"][pool["ids"]] == keys       # выбор не потерян

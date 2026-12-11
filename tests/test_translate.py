@@ -40,3 +40,18 @@ def test_translate_words_explains_unreachable_ollama():
 
     with pytest.raises(translate.TranslateError, match="Ollama недоступна"):
         translate.translate_words({"casa": []}, post=post)
+
+
+def test_categorize_words_passes_earlier_categories_to_next_batch():
+    calls = []
+
+    def post(url, payload):
+        user = payload["messages"][-1]["content"]
+        calls.append(user)
+        words = [ln[2:].split(" (")[0] for ln in user.splitlines() if ln.startswith("- ")]
+        return {"message": {"content": json.dumps({w: "Еда" if w in ("pan", "leche") else "семья" for w in words})}}
+
+    got = translate.categorize_words({"pan": "хлеб", "madre": "", "leche": "молоко"}, batch=2, post=post)
+    assert got == {"pan": "еда", "madre": "семья", "leche": "еда"}           # к нижнему регистру
+    assert "- pan (хлеб)" in calls[0] and "- madre\n" in calls[0] + "\n"
+    assert "Уже есть категории: еда, семья" in calls[1]                       # вторая пачка видит прежние темы

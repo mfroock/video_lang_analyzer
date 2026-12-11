@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!-- Двухколоночный выбор слов перетаскиванием (Streamlit-компонент без сборки).
-     args: {pool: [{key, count, videos, tier, tr, forms, known}], chosen: [key], tiers: [число], version}
+     args: {pool: [{key, count, videos, tier, tr, forms, known, cat}], chosen: [key], tiers: [число], version}
      value: [key] — текущий список «Учить» (в порядке, который задал пользователь). -->
 <html>
 <head>
@@ -27,12 +27,16 @@
   .w .k { font-weight:600; }
   .w .m { color:var(--mute); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .hint { color:var(--mute); font-size:12px; margin-top:4px; }
+  .grp { position:sticky; top:0; z-index:1; display:flex; justify-content:space-between; padding:4px 8px; margin-top:6px;
+         font-weight:600; color:var(--acc); background:var(--bg); border-bottom:1px solid var(--line); cursor:pointer; }
+  .grp:hover { background:var(--hi); }
   .empty { color:var(--mute); text-align:center; padding:30px 8px; }
 </style>
 </head>
 <body>
 <div class="bar">
   <select id="tier" title="Какие слова плана показывать слева"></select>
+  <select id="cat" title="Смысловая категория (кнопка «🗂 По смыслу»)" hidden></select>
   <input id="q" placeholder="поиск…" size="12">
   <label><input type="checkbox" id="hideKnown"> скрыть слова из словаря</label>
 </div>
@@ -76,23 +80,39 @@ function item(w) {
 }
 
 function visiblePool() {
-  const tier = $("tier").value, q = $("q").value.trim().toLowerCase(), hide = $("hideKnown").checked;
+  const tier = $("tier").value, cat = $("cat").value, q = $("q").value.trim().toLowerCase(), hide = $("hideKnown").checked;
   const inChosen = new Set(chosen);
   return pool.filter(w => !inChosen.has(w.key)
     && (tier === "all" || (w.tier !== null && w.tier <= +tier))
     && (!hide || !w.known)
+    && (!cat || (w.cat || "") === cat)
     && (!q || w.key.includes(q) || (w.forms || []).some(f => f.includes(q)) || (w.tr || "").toLowerCase().includes(q)));
 }
 
 function draw() {
   const vis = visiblePool();
-  const p = $("pool"); p.replaceChildren(...vis.slice(0, 1500).map(item));
+  const p = $("pool"), shown = vis.slice(0, 1500);
+  if (pool.some(w => w.cat)) p.replaceChildren(...grouped(shown)); else p.replaceChildren(...shown.map(item));
   if (!vis.length) p.innerHTML = '<div class="empty">Пусто</div>';
   const c = $("chosen"); c.replaceChildren(...chosen.filter(k => byKey[k]).map(k => item(byKey[k])));
   if (!chosen.length) c.innerHTML = '<div class="empty">Перетащите сюда слова,<br>которые хотите учить</div>';
   $("nPool").textContent = `(${vis.length})`;
   $("nChosen").textContent = `(${chosen.length})`;
   setHeight();
+}
+
+// Слова по категориям (внутри — по частоте), без категории — в конце; клик по заголовку переносит группу.
+function grouped(words) {
+  const groups = new Map();
+  for (const w of words) { const c = w.cat || ""; if (!groups.has(c)) groups.set(c, []); groups.get(c).push(w); }
+  const names = [...groups.keys()].sort((a, b) => !a - !b || groups.get(b).length - groups.get(a).length);
+  return names.flatMap(c => {
+    const h = document.createElement("div");
+    h.className = "grp"; h.title = "Перенести всю группу в «Учить»";
+    h.textContent = `${c || "без категории"} (${groups.get(c).length}) →`;
+    h.onclick = () => { chosen = chosen.concat(groups.get(c).map(w => w.key)); draw(); emit(); };
+    return [h, ...groups.get(c).map(item)];
+  });
 }
 
 function move(key, side, beforeKey) {
@@ -117,7 +137,7 @@ for (const list of [$("pool"), $("chosen")]) {
 }
 $("allIn").onclick = () => { const add = visiblePool().map(w => w.key); chosen = chosen.concat(add); draw(); emit(); };
 $("clear").onclick = () => { chosen = []; draw(); emit(); };
-for (const id of ["tier", "q", "hideKnown"]) $(id).addEventListener("input", draw);
+for (const id of ["tier", "cat", "q", "hideKnown"]) $(id).addEventListener("input", draw);
 
 window.addEventListener("message", e => {
   if (!e.data || e.data.type !== "streamlit:render") return;
@@ -130,6 +150,10 @@ window.addEventListener("message", e => {
   const sel = $("tier");
   sel.replaceChildren(...a.tiers.map(t => new Option(`до ${t}% покрытия`, t)), new Option("все слова плана", "all"));
   sel.value = a.tiers.length ? String(a.tiers[0]) : "all";
+  const cats = [...new Set(pool.map(w => w.cat).filter(Boolean))].sort();
+  const cs = $("cat"), prevCat = cs.value;
+  cs.replaceChildren(new Option("все категории", ""), ...cats.map(c => new Option(c, c)));
+  cs.value = cats.includes(prevCat) ? prevCat : ""; cs.hidden = !cats.length;
   draw();
 });
 send("streamlit:componentReady", {apiVersion: 1});
