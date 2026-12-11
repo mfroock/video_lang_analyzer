@@ -324,6 +324,19 @@ def test_build_plan_quiz_blanks_the_form_and_uses_translations():
     assert qs[0].kind == "translate" and qs[0].answer == "собака"
 
 
+def test_build_plan_quiz_cards_mode_asks_translation_with_film_line():
+    from lang_analyser.study_plan import CueExample, build_plan_quiz
+    examples = {"casa": [CueExample(7, 3.0, 4.0, "Mi casa es grande.", "casa")], "perro": []}
+    tr = {"casa": "дом", "perro": "собака", "a": "1", "b": "2", "c": "3"}
+    qs = build_plan_quiz(["casa", "perro", "gato"], examples, tr, {"casa": 1, "perro": 2, "gato": 3},
+                         seed=1, cards=True)
+    assert {q.word for q in qs} == {"casa", "perro"}             # без перевода — без карточки
+    assert all(q.kind == "translate" for q in qs)
+    casa = next(q for q in qs if q.word == "casa")
+    assert casa.context == "Mi casa es grande." and casa.example["video_id"] == 7 and "дом" in casa.options
+    assert next(q for q in qs if q.word == "perro").context is None
+
+
 def test_plan_deck_name_is_stable_for_a_video_set():
     from lang_analyser.study_plan import plan_deck_name
     assert plan_deck_name(["B", "A"]) == plan_deck_name(["A", "B"]) == "🧭 План: A, B"

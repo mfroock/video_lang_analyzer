@@ -15,3 +15,7 @@ MEDIA_HOST = os.environ.get("VLA_MEDIA_HOST", "127.0.0.1")
 MEDIA_PORT = int(os.environ.get("VLA_MEDIA_PORT", "8555"))
 
 VIDEO_EXTENSIONS = (".mp4", ".webm")
+
+# Автоперевод слов локальной моделью через Ollama
+OLLAMA_URL = os.environ.get("VLA_OLLAMA_URL", "http://localhost:11434")
+OLLAMA_MODEL = os.environ.get("VLA_OLLAMA_MODEL", "qwen3.8:27b")

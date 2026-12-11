@@ -86,7 +86,7 @@ def test_plan_pick_words_then_quiz_and_back(app):
 
     _button(at, "Выбрать слова и учить").click().run()
     assert not at.exception
-    _button(at, "Начать квиз").click().run()
+    _button(at, "🚀 Начать").click().run()
     assert not at.exception
     quiz = at.session_state["sp_quiz"]
     assert quiz["questions"] and at.session_state["sp_quiz_meta"]["keys"] == keys
@@ -119,3 +119,36 @@ def test_plan_mark_all_checkbox(app):
     at.checkbox(key="sp_mark_all").check().run()
     assert not at.exception
     assert any("Добавить отмеченные в словарь" in b.label and not b.disabled for b in at.button)
+
+
+def test_plan_cards_mode_and_qwen_translate_button(app, monkeypatch):
+    from lang_analyser import db, repository, translate
+    asked = {}
+
+    def fake(items, **kw):
+        asked.update(items)
+        return {k: f"перевод-{k}" for k in items}
+
+    monkeypatch.setattr(translate, "translate_words", fake)
+    at = app.run()
+    _button(at, "Все").click().run()
+    _button(at, "Построить план").click().run()
+    pool = at.session_state["sp_pool"]
+    with db.session() as conn:
+        have = {e.word for e in repository.list_vocabulary(conn) if e.translation}
+    keys = [it["key"] for it in pool["items"] if it["key"] not in have][:4]
+    at.session_state["sp_chosen"] = {pool["ids"]: keys}
+
+    _button(at, "Выбрать слова и учить").click().run()
+    _button(at, "Перевести").click().run()
+    assert not at.exception
+    assert set(asked) == set(keys) and any(asked.values())         # модель получила фразы из фильма
+    with db.session() as conn:
+        tr = {e.word: e.translation for e in repository.list_vocabulary(conn)}
+    assert all(tr[k] == f"перевод-{k}" for k in keys)
+
+    at.radio(key="sp_check_mode").set_value("cards").run()
+    _button(at, "🚀 Начать").click().run()
+    assert not at.exception
+    assert at.session_state["sp_quiz_meta"]["mode"] == "cards"
+    assert all(q.kind == "translate" for q in at.session_state["sp_quiz"]["questions"])

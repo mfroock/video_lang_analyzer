@@ -716,11 +716,13 @@ def find_examples(sources: Iterable[tuple[int, str, list[Subtitle]]], forms: dic
 
 def build_plan_quiz(keys: list[str], examples: dict[str, list[CueExample]], translations: dict[str, str],
                     word_ids: dict[str, int], distractor_forms: Iterable[str] = (),
-                    seed: Optional[int] = None) -> list:
+                    seed: Optional[int] = None, cards: bool = False) -> list:
     """По вопросу на каждое выбранное слово (в случайном порядке):
     cloze — фраза из фильма с пропуском, варианты — формы (ответ — форма, стоящая во фразе);
     translate — «как переводится», если у слова есть перевод и хватает чужих переводов.
-    Слово без фраз и без перевода пропускается."""
+    Слово без фраз и без перевода пропускается.
+    cards=True — карточки «выбери перевод»: только translate, с фразой из фильма как контекстом
+    (слово без перевода пропускается)."""
     import random
     from .lessons import BLANK, Question, make_cloze
     rng = random.Random(seed)
@@ -747,9 +749,12 @@ def build_plan_quiz(keys: list[str], examples: dict[str, list[CueExample]], tran
         if tr:
             wrong = distract(tr, other_tr)
             if wrong:
+                ex = (examples.get(key) or [None])[0] if cards else None
                 kinds.append(Question("translate", word_ids[key], key, f"Как переводится «{key}»?",
-                                      rng.sample([tr] + wrong, 4), tr))
-        for ex in examples.get(key, []):
+                                      rng.sample([tr] + wrong, 4), tr, context=ex.text if ex else None,
+                                      example=ex and {"video_id": ex.video_id, "start": ex.start,
+                                                      "end": ex.end, "text": ex.text}))
+        for ex in ([] if cards else examples.get(key, [])):
             cloze = make_cloze(ex.text, ex.form)
             wrong = distract(ex.form, form_pool)
             if cloze and BLANK in cloze and wrong:

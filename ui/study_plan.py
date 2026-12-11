@@ -13,7 +13,7 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from lang_analyser import db, repository
+from lang_analyser import config, db, repository, translate
 from lang_analyser import spanish
 from lang_analyser import study_plan as sp
 from lang_analyser.models import STATUSES
@@ -23,6 +23,7 @@ _word_picker = components.declare_component(
     "word_picker", path=str(Path(__file__).parent / "components" / "word_picker"))
 
 KEY = "sp_result"
+CHECK_MODES = {"quiz": "🎯 Квиз: пропуск во фразе / перевод", "cards": "🃏 Карточки: выбрать перевод"}
 MODE_LABELS = {"corpus": "По всем токенам набора", "balanced": "Поровну на каждое видео"}
 SOURCE_LABELS = {"db": "✅ субтитры в БД", "sidecar": "📄 файл .srt рядом с видео", "none": "⚠️ нет субтитров"}
 
@@ -365,14 +366,20 @@ def _plan_deck(conn, pool):
     return repository.create_deck(conn, name, ids[0] if len(ids) == 1 else None), name
 
 
-def _start_quiz(keys, save=True) -> bool:
-    """Слова -> в словарь (статус «учу») с фразами из фильмов, в отдельный набор плана; собирает квиз."""
+def _examples(conn, pool, keys):
+    by_key = {it["key"]: it for it in pool["items"]}
+    infos = [i for i in sp.discover(conn) if i.video_id in pool["ids"]]
+    return sp.find_examples(sp.load_sources(conn, infos), {k: by_key[k]["forms"] for k in keys})
+
+
+def _start_quiz(keys, save=True, mode="quiz") -> bool:
+    """Слова -> в словарь (статус «учу») с фразами из фильмов, в отдельный набор плана; собирает квиз.
+    mode: quiz — пропуск во фразе / перевод, cards — карточки «выбери перевод»."""
     pool = st.session_state["sp_pool"]
     by_key = {it["key"]: it for it in pool["items"]}
     keys = [k for k in dict.fromkeys(keys) if k in by_key]
     with db.session() as conn:
-        infos = [i for i in sp.discover(conn) if i.video_id in pool["ids"]]
-        examples = sp.find_examples(sp.load_sources(conn, infos), {k: by_key[k]["forms"] for k in keys})
+        examples = _examples(conn, pool, keys)
         word_ids = {k: repository.ensure_word(conn, k) for k in keys}
         for k in keys:
             for ex in examples[k]:
@@ -385,14 +392,45 @@ def _start_quiz(keys, save=True) -> bool:
     if save:
         st.session_state.setdefault("sp_chosen", {})[pool["ids"]] = keys
     distractors = [it["forms"][0] for it in pool["items"][:400] if it["forms"]]
-    questions = sp.build_plan_quiz(keys, examples, translations, word_ids, distractors)
+    questions = sp.build_plan_quiz(keys, examples, translations, word_ids, distractors, cards=mode == "cards")
     if not questions:
-        _flash("Не из чего собрать вопросы: для выбранных слов нет фраз в субтитрах и переводов.", "warning")
+        _flash("Не из чего собрать вопросы: для выбранных слов нет " +
+               ("переводов (нажмите «🤖 Перевести»)." if mode == "cards" else "фраз в субтитрах и переводов."),
+               "warning")
         return False
     st.session_state["sp_quiz"] = lesson.new_quiz_state(questions)
-    st.session_state["sp_quiz_meta"] = {"keys": keys, "deck": deck_name,
+    st.session_state["sp_quiz_meta"] = {"keys": keys, "deck": deck_name, "mode": mode,
                                         "skipped": [k for k in keys if k not in {q.word for q in questions}]}
     return True
+
+
+def _auto_translate(keys):
+    """Переводит выбранные слова без перевода через Qwen с контекстом из субтитров; свои переводы не трогает."""
+    pool = st.session_state["sp_pool"]
+    keys = [k for k in keys if k in {it["key"] for it in pool["items"]}]
+    with db.session() as conn:
+        have = {e.word for e in repository.list_vocabulary(conn) if e.translation}
+        todo = [k for k in keys if k not in have]
+        examples = _examples(conn, pool, todo) if todo else {}
+    if not todo:
+        st.session_state["sp_tr_msg"] = ("info", "У всех выбранных слов уже есть перевод.")
+        return
+    try:
+        with st.spinner(f"{config.OLLAMA_MODEL} переводит {len(todo)} слов…"):
+            got = translate.translate_words({k: [e.text for e in examples[k]] for k in todo})
+    except translate.TranslateError as e:
+        st.session_state["sp_tr_msg"] = ("error", str(e))
+        return
+    with db.session() as conn:
+        for k, tr in got.items():
+            repository.ensure_word(conn, k, tr)
+    for it in pool["items"]:
+        it["tr"] = got.get(it["key"], it["tr"])
+    st.session_state.setdefault("sp_chosen", {})[pool["ids"]] = list(keys)
+    st.session_state["sp_pick_rev"] = st.session_state.get("sp_pick_rev", 0) + 1   # перерисовать список с переводами
+    missed = [k for k in todo if k not in got]
+    st.session_state["sp_tr_msg"] = ("success", f"Переведено: {len(got)} из {len(todo)}." +
+                                     (f" Без ответа модели: {', '.join(missed)}." if missed else ""))
 
 
 @st.dialog("🎯 Слова для изучения", width="large")
@@ -411,12 +449,21 @@ def _picker_dialog():
     value = _word_picker(pool=pool["items"], chosen=initial, tiers=pool["tiers"], version=rev,
                          key=f"sp_picker_{rev}", default=None)
     chosen = initial if value is None else value
+    if msg := st.session_state.pop("sp_tr_msg", None):
+        getattr(st, msg[0])(msg[1])
+    t1, t2 = st.columns([3, 2], vertical_alignment="center")
+    mode = t1.radio("Как проверять", list(CHECK_MODES), format_func=CHECK_MODES.get, horizontal=True,
+                    key="sp_check_mode")
+    if t2.button(f"🤖 Перевести ({config.OLLAMA_MODEL})", disabled=not chosen, width="stretch",
+                 help="Слова без перевода переведёт локальная модель Qwen (Ollama) по фразам из субтитров."):
+        _auto_translate(chosen)
+        st.rerun(scope="fragment")
     st.caption(f"Список сохраняется как набор «{sp.plan_deck_name(pool['titles'])}» — его же можно учить "
                "во вкладке «Урок» (карточки, «Написать слово»). Слова попадут в словарь со статусом «учу».")
     c1, c2 = st.columns(2)
-    if c1.button(f"🚀 Начать квиз ({len(chosen)})", type="primary", disabled=not chosen, width="stretch"):
+    if c1.button(f"🚀 Начать ({len(chosen)})", type="primary", disabled=not chosen, width="stretch"):
         st.session_state["sp_pick_rev"] = rev + 1
-        _start_quiz(chosen)
+        _start_quiz(chosen, mode=mode)
         st.rerun()
     if c2.button("💾 Только сохранить", disabled=not chosen, width="stretch"):
         st.session_state["sp_pick_rev"] = rev + 1
@@ -428,7 +475,8 @@ def _picker_dialog():
 
 def _quiz_screen(color):
     meta = st.session_state["sp_quiz_meta"]
-    st.markdown(f"#### 🎯 Квиз · {meta['deck']} · слов: {len(meta['keys'])}")
+    mode = meta.get("mode", "quiz")
+    st.markdown(f"#### {CHECK_MODES[mode].split(':')[0]} · {meta['deck']} · слов: {len(meta['keys'])}")
     c1, c2, _ = st.columns([1, 1, 3])
     if c1.button("✏️ Изменить список", width="stretch", key="sp_q_edit"):
         _picker_dialog()
@@ -436,17 +484,18 @@ def _quiz_screen(color):
         st.session_state.pop("sp_quiz")
         st.rerun()
     if meta["skipped"]:
-        st.caption(f"Без вопроса (нет фразы и перевода): {', '.join(meta['skipped'])}")
+        why = "нет перевода" if mode == "cards" else "нет фразы и перевода"
+        st.caption(f"Без вопроса ({why}): {', '.join(meta['skipped'])}")
 
     if lesson.quiz_session("sp_quiz", color):
         mistakes = sorted({q.word for q in st.session_state["sp_quiz"]["mistakes"]})
         b1, b2, _ = st.columns([1, 1, 3])
         if b1.button("🔁 Ещё раз", type="primary", width="stretch", key="sp_q_again"):
-            _start_quiz(meta["keys"], save=False)
+            _start_quiz(meta["keys"], save=False, mode=mode)
             st.rerun()
         if mistakes and b2.button(f"🎯 Только ошибки ({len(mistakes)})", width="stretch", key="sp_q_mist"):
             keys = meta["keys"]
-            if _start_quiz(mistakes, save=False):
+            if _start_quiz(mistakes, save=False, mode=mode):
                 st.session_state["sp_quiz_meta"]["keys"] = keys   # «Ещё раз» — снова по всему списку
             st.rerun()
 

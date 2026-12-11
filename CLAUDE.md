@@ -23,6 +23,8 @@ Setup from scratch: `uv venv --python 3.12 .venv && uv pip install --python .ven
   - `db.py` (SQLite schema), `models.py` (dataclasses), `config.py` (paths, `VLA_*` env vars).
   - `subtitles.py` (SRT parsing), `matching.py` (word ↔ vocab matching, normalization),
     `spanish.py` (simplemma lemmatization), `similarity.py` (cross-film phrase search).
+  - `translate.py` — word auto-translation via Ollama (`VLA_OLLAMA_URL`, `VLA_OLLAMA_MODEL`, default `qwen3.8:27b`);
+    tests pass a fake `post`, never a real model.
   - `lessons.py` (Leitner spaced repetition, quiz — pure functions), `study_plan.py`.
   - `media_server.py` — local HTTP server with Range support (seeking in the player).
   - `player.py` builds the player HTML from `ui/player.html`.
