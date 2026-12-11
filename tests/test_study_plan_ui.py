@@ -179,3 +179,19 @@ def test_plan_group_words_by_meaning(app, monkeypatch):
     items = at.session_state["sp_pool"]["items"]
     assert {it["cat"] for it in items if it["key"] in asked} == {"тема-a", "тема-b"}
     assert at.session_state["sp_chosen"][pool["ids"]] == keys       # выбор не потерян
+
+
+def test_plan_popup_warns_but_allows_too_many_new_words(app, monkeypatch):
+    from lang_analyser import lessons
+    monkeypatch.setattr(lessons, "NEW_PER_DAY", 1)
+    at = app.run()
+    _button(at, "Все").click().run()
+    _button(at, "Построить план").click().run()
+    pool = at.session_state["sp_pool"]
+    keys = [it["key"] for it in pool["items"] if not it["known"]][:3]
+    at.session_state["sp_chosen"] = {pool["ids"]: keys}
+
+    _button(at, "Выбрать слова и учить").click().run()
+    assert any("стоит начать не больше 1" in w.value for w in at.warning)
+    _button(at, "🚀 Начать").click().run()                                  # предупреждение не блокирует
+    assert not at.exception and at.session_state["sp_quiz"]["questions"]

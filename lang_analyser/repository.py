@@ -309,11 +309,36 @@ _REVIEW_DUE = "(w.last_reviewed_at IS NOT NULL AND (w.due_at IS NULL OR w.due_at
 _NEW = "(w.last_reviewed_at IS NULL AND w.status = 'learning')"
 
 
+def new_words_status(conn) -> lessons.NewWordsStatus:
+    """Сколько новых слов можно начать сегодня с учётом долгов по повторению (день — по UTC)."""
+    overdue, forgotten, started, new = conn.execute(f"""
+        SELECT SUM(w.last_reviewed_at IS NOT NULL AND w.due_at <= datetime('now', ?)),
+               SUM(w.last_reviewed_at IS NOT NULL AND w.box = 1 AND w.status = 'learning'),
+               SUM(date(w.first_reviewed_at) = date('now')),
+               SUM({_NEW})
+        FROM vocabulary w""", (f"-{lessons.OVERDUE_GRACE_DAYS} days",)).fetchone()
+    answers, correct = conn.execute(
+        "SELECT COUNT(*), SUM(correct) FROM review_log WHERE reviewed_at >= datetime('now', ?)",
+        (f"-{lessons.ACCURACY_DAYS} days",)).fetchone()
+    accuracy = correct / answers if answers >= lessons.ACCURACY_MIN_ANSWERS else None
+    limit, reason = lessons.new_words_allowance(overdue or 0, forgotten or 0, accuracy)
+    left = max(limit - (started or 0), 0)
+    return lessons.NewWordsStatus(limit, started or 0, left, max((new or 0) - left, 0), reason)
+
+
 def new_left_today(conn) -> int:
-    """Сколько новых слов ещё можно начать сегодня (лимит lessons.NEW_PER_DAY, день — по UTC)."""
-    started = conn.execute(
-        "SELECT COUNT(*) FROM vocabulary WHERE date(first_reviewed_at) = date('now')").fetchone()[0]
-    return max(lessons.NEW_PER_DAY - started, 0)
+    return new_words_status(conn).left
+
+
+def count_new(conn, words: Iterable[str]) -> int:
+    """Сколько из слов ещё ни разу не повторяли (или их нет в словаре)."""
+    words = {_normalize_word(w) for w in words} - {""}
+    if not words:
+        return 0
+    marks = ",".join("?" * len(words))
+    started = conn.execute(f"SELECT COUNT(*) FROM vocabulary WHERE word IN ({marks}) AND last_reviewed_at IS NOT NULL",
+                           list(words)).fetchone()[0]
+    return len(words) - started
 
 
 def list_decks(conn) -> list[Deck]:
@@ -377,6 +402,9 @@ def apply_review(conn, word_id: int, grade: str, now=None):
         (res.box, lessons.to_db_time(res.due_at), res.status, lessons.to_db_time(now), lessons.to_db_time(now),
          int(res.correct), int(not res.correct), word_id),
     )
+    # в журнал — только настоящие повторения (ранние ответы выше не говорят, помнишь ли через интервал)
+    conn.execute("INSERT INTO review_log(word_id, reviewed_at, grade, correct) VALUES (?, ?, ?, ?)",
+                 (word_id, lessons.to_db_time(now), grade, int(res.correct)))
     return res
 
 

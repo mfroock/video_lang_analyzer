@@ -94,8 +94,20 @@ ALTER TABLE vocabulary ADD COLUMN first_reviewed_at TEXT;
 UPDATE vocabulary SET first_reviewed_at = last_reviewed_at;
 """
 
+# v5: журнал ответов — точность за последние дни (для лимита новых слов)
+SCHEMA_V5 = """
+CREATE TABLE IF NOT EXISTS review_log (
+    id          INTEGER PRIMARY KEY,
+    word_id     INTEGER NOT NULL REFERENCES vocabulary(id) ON DELETE CASCADE,
+    reviewed_at TEXT    NOT NULL,
+    grade       TEXT    NOT NULL,
+    correct     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_log_at ON review_log(reviewed_at);
+"""
+
 # Миграции применяются по порядку; номер последней хранится в PRAGMA user_version.
-MIGRATIONS = {1: SCHEMA_V1, 2: SCHEMA_V2, 3: SCHEMA_V3, 4: SCHEMA_V4}
+MIGRATIONS = {1: SCHEMA_V1, 2: SCHEMA_V2, 3: SCHEMA_V3, 4: SCHEMA_V4, 5: SCHEMA_V5}
 SCHEMA_VERSION = max(MIGRATIONS)
 
 

@@ -65,3 +65,64 @@ def test_new_words_are_capped_per_day(conn, monkeypatch):
     deck = repository.create_deck(conn, "d", None)
     repository.set_deck_words(conn, deck, ids)
     assert repository.list_decks(conn)[0].due_count == 2
+
+
+def test_new_words_allowance_strictest_rule_wins():
+    full = lessons.NEW_PER_DAY
+    assert lessons.new_words_allowance(0, 0, None) == (full, "")            # нет данных — обычный лимит
+    assert lessons.new_words_allowance(0, 0, 0.95) == (full, "")
+    assert lessons.new_words_allowance(0, 0, 0.85)[0] == full // 2
+    assert lessons.new_words_allowance(0, 0, 0.75)[0] == round(full / 4)
+    n, why = lessons.new_words_allowance(0, 0, 0.5)
+    assert n == 0 and "сначала повторение" in why
+    n, why = lessons.new_words_allowance(lessons.OVERDUE_LIMIT + 1, 0, 0.99)
+    assert n == 0 and "просроченные" in why
+    assert lessons.new_words_allowance(lessons.OVERDUE_LIMIT, 0, None)[0] == full
+    n, why = lessons.new_words_allowance(0, lessons.FORGOTTEN_LIMIT, 0.99)
+    assert n == 0 and "забытые" in why
+
+
+def test_overdue_backlog_holds_new_words_until_cleared(conn, monkeypatch):
+    monkeypatch.setattr(lessons, "OVERDUE_LIMIT", 2)
+    old = _add(conn, "a", "b", "c")
+    new = _add(conn, "n1", "n2")
+    past = lessons.utcnow() - timedelta(days=10)
+    for wid in old:
+        repository.apply_review(conn, wid, "good", now=past)                # повторены давно, срок прошёл
+    s = repository.new_words_status(conn)
+    assert (s.limit, s.left, s.waiting) == (0, 0, 2) and "просроченные" in s.reason
+    assert [e.word for e in repository.deck_cards(conn, due_only=True)] == ["a", "b", "c"]   # только долги
+
+    repository.apply_review(conn, old[0], "good")                           # разгребли до лимита
+    s = repository.new_words_status(conn)
+    assert s.limit == lessons.NEW_PER_DAY and s.waiting == 0
+    assert {"n1", "n2"} <= {e.word for e in repository.deck_cards(conn, due_only=True)}  # новые не пропали
+    assert new
+
+
+def test_forgotten_words_and_low_accuracy_hold_new_words(conn, monkeypatch):
+    monkeypatch.setattr(lessons, "FORGOTTEN_LIMIT", 2)
+    monkeypatch.setattr(lessons, "ACCURACY_MIN_ANSWERS", 4)
+    ids = _add(conn, "a", "b", "c", "d", "nuevo")
+    repository.apply_review(conn, ids[0], "again")
+    repository.apply_review(conn, ids[1], "again")
+    s = repository.new_words_status(conn)
+    assert s.limit == 0 and "забытые" in s.reason
+
+    monkeypatch.setattr(lessons, "FORGOTTEN_LIMIT", 3)                      # дальше проверяем только точность
+    repository.apply_review(conn, ids[0], "good")                           # вспомнили — из 1-й коробки
+    repository.apply_review(conn, ids[1], "good")
+    repository.apply_review(conn, ids[2], "again")
+    repository.apply_review(conn, ids[3], "again")
+    s = repository.new_words_status(conn)                                   # 2 из 6 — точность 33%
+    assert s.limit == 0 and "точность" in s.reason
+
+
+def test_only_real_reviews_go_to_the_log(conn):
+    (wid,) = _add(conn, "casa")
+    repository.apply_review(conn, wid, "good")
+    repository.apply_review(conn, wid, "good")                              # до срока — не в журнал
+    repository.apply_review(conn, wid, "again")
+    rows = conn.execute("SELECT grade, correct FROM review_log ORDER BY id").fetchall()
+    assert [tuple(r) for r in rows] == [("good", 1), ("again", 0)]
+    assert repository.count_new(conn, ["casa", "perro", "Perro "]) == 1

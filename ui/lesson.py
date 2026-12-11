@@ -195,6 +195,20 @@ def new_quiz_state(questions):
     return {"questions": questions, "pos": 0, "score": 0, "answered": None, "mistakes": []}
 
 
+def new_words_note(s: lessons.NewWordsStatus):
+    """Строка «новых сегодня N из M» с причиной, если новые слова придержаны."""
+    if not (s.started or s.waiting or s.left):
+        return
+    text = f"🆕 Новых слов сегодня: **{s.started} из {s.limit}**"
+    if s.limit < lessons.NEW_PER_DAY:
+        text += f" (обычно {lessons.NEW_PER_DAY})"
+    if s.reason:
+        text += f" — {s.reason}"
+    if s.waiting:
+        text += f" · в очереди ждут: {s.waiting}"
+    (st.warning if s.limit == 0 and s.waiting else st.caption)(text)
+
+
 def _reading(text: str, tag: str = "div") -> str:
     """Чтение испанского текста русскими буквами — серым, в квадратных скобках."""
     return f'<{tag} style="color:#808495;font-size:0.85em">[{html.escape(spanish.to_cyrillic(text))}]</{tag}>'
@@ -639,10 +653,12 @@ def render(highlight_color: str):
     with db.session() as conn:
         entries = repository.list_vocabulary(conn)
         due = repository.due_count(conn)
+        new = repository.new_words_status(conn)
     c1, c2, c3 = st.columns(3)
     c1.metric("Слов в словаре", len(entries))
     c2.metric("К повторению сейчас", due)
     c3.metric("Выучено", sum(e.status == "mastered" for e in entries))
+    new_words_note(new)
 
     mode = st.radio("Режим", MODES, horizontal=True, key="lesson_mode", label_visibility="collapsed")
     {

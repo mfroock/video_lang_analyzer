@@ -482,6 +482,13 @@ def _picker_dialog():
     chosen = initial if value is None else value
     if msg := st.session_state.pop("sp_tr_msg", None):
         getattr(st, msg[0])(msg[1])
+    with db.session() as conn:
+        status = repository.new_words_status(conn)
+        fresh = repository.count_new(conn, chosen) if chosen else 0
+    if fresh and status.left < fresh:
+        why = status.reason or f"дневной лимит {status.limit} новых слов уже набран"
+        st.warning(f"Среди выбранных {fresh} новых слов, а сегодня стоит начать не больше {status.left}: {why}. "
+                   "Начать всё равно можно — но лучше сначала повторить то, что уже учите (вкладка «Урок»).")
     t1, t2, t3 = st.columns([3, 2, 2], vertical_alignment="center")
     mode = t1.radio("Как проверять", list(CHECK_MODES), format_func=CHECK_MODES.get, horizontal=True,
                     key="sp_check_mode")

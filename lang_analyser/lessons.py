@@ -18,6 +18,42 @@ MAX_BOX = 7
 INTERVAL_DAYS = {1: 1, 2: 2, 3: 4, 4: 8, 5: 16, 6: 32, 7: 64}   # коробка -> через сколько дней повторить
 MASTERED_BOX = 5            # с этой коробки слово «выучено»; 6–7 — только реже повторять
 NEW_PER_DAY = 20            # сколько новых слов в день попадает в очередь повторения
+
+# Новые слова ждут, пока не закреплены старые («сначала разгрести, потом добавлять»):
+OVERDUE_LIMIT = 30          # просрочено больше суток у стольких слов -> новых 0
+OVERDUE_GRACE_DAYS = 1
+FORGOTTEN_LIMIT = 15        # столько слов в 1-й коробке (только что забыты) -> новых 0
+ACCURACY_DAYS = 7           # точность считаем по ответам за неделю...
+ACCURACY_MIN_ANSWERS = 20   # ...если их хватает для вывода
+ACCURACY_STEPS = ((0.9, 1.0), (0.8, 0.5), (0.7, 0.25))   # точность от -> доля дневного лимита
+
+
+@dataclass(frozen=True)
+class NewWordsStatus:
+    limit: int        # сколько новых слов можно начать сегодня всего
+    started: int      # сколько уже начато сегодня
+    left: int         # сколько ещё можно
+    waiting: int      # новые слова, которые ждут своей очереди
+    reason: str       # почему лимит меньше обычного (пусто — обычный)
+
+
+def new_words_allowance(overdue: int, forgotten: int, accuracy: Optional[float]) -> tuple[int, str]:
+    """Сколько новых слов в день можно начать и почему. Срабатывает самое строгое правило:
+    много просроченных или забытых — 0; иначе по точности за неделю (нет данных — обычный лимит)."""
+    if overdue > OVERDUE_LIMIT:
+        return 0, f"сначала повторите просроченные слова ({overdue}; новые — когда останется не больше {OVERDUE_LIMIT})"
+    if forgotten >= FORGOTTEN_LIMIT:
+        return 0, (f"сначала закрепите забытые слова ({forgotten} в первой коробке; "
+                   f"новые — когда их будет меньше {FORGOTTEN_LIMIT})")
+    if accuracy is None:
+        return NEW_PER_DAY, ""
+    share = next((s for lim, s in ACCURACY_STEPS if accuracy >= lim), 0.0)
+    limit = round(NEW_PER_DAY * share)
+    if limit == NEW_PER_DAY:
+        return limit, ""
+    low = min(lim for lim, _ in ACCURACY_STEPS)
+    return limit, (f"точность за {ACCURACY_DAYS} дней {accuracy:.0%}" +
+                   (f" — ниже {low:.0%}, сначала повторение" if limit == 0 else ""))
 GRADES = ("again", "hard", "good")
 GRADE_LABELS = {"again": "❌ Не помню", "hard": "🤔 С трудом", "good": "✅ Помню"}
 
