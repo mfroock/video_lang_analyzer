@@ -93,7 +93,7 @@ with tab_lesson:
     lesson.render(highlight_color)
 
 with tab_plan:
-    plan_tab.render()
+    plan_tab.render(highlight_color)
 
 with tab_texts:
     texts_tab.render(get_phrase_index(), highlight_color, font_size)

@@ -73,3 +73,49 @@ def test_plan_tab_lemma_toggle(app):
     # формы сворачиваются: разных единиц с леммами меньше, токенов столько же
     assert len(lemmas["corpus"].items) < len(surface["corpus"].items)
     assert lemmas["corpus"].total_tokens == surface["corpus"].total_tokens
+
+
+def test_plan_pick_words_then_quiz_and_back(app):
+    at = app.run()
+    _button(at, "Все").click().run()
+    _button(at, "Построить план").click().run()
+    pool = at.session_state["sp_pool"]
+    assert pool["items"] and pool["tiers"]
+    keys = [it["key"] for it in pool["items"][:5]]
+    at.session_state["sp_chosen"] = {pool["ids"]: keys}        # как будто перетащили в «Учить»
+
+    _button(at, "Выбрать слова и учить").click().run()
+    assert not at.exception
+    _button(at, "Начать квиз").click().run()
+    assert not at.exception
+    quiz = at.session_state["sp_quiz"]
+    assert quiz["questions"] and at.session_state["sp_quiz_meta"]["keys"] == keys
+
+    # ответить на всё, дойти до итога
+    for _ in range(len(quiz["questions"])):
+        r = next(r for r in at.radio if (r.key or "").startswith("sp_quiz_choice"))
+        r.set_value(r.options[0]).run()
+        _button(at, "Проверить").click().run()
+        _button(at, "Дальше").click().run()
+        assert not at.exception
+    assert any("Результат" in s.value for s in at.success)
+    _button(at, "Ещё раз").click().run()
+    assert at.session_state["sp_quiz"]["pos"] == 0 and not at.exception
+
+    # отдельный набор плана с выбранными словами
+    from lang_analyser import db, repository
+    with db.session() as conn:
+        deck = next(d for d in repository.list_decks(conn) if d.name.startswith("🧭 План:"))
+        assert sorted(repository.deck_words(conn, deck.id)) == sorted(keys)
+
+    _button(at, "К плану").click().run()
+    assert "sp_quiz" not in at.session_state and not at.exception
+
+
+def test_plan_mark_all_checkbox(app):
+    at = app.run()
+    _button(at, "Все").click().run()
+    _button(at, "Построить план").click().run()
+    at.checkbox(key="sp_mark_all").check().run()
+    assert not at.exception
+    assert any("Добавить отмеченные в словарь" in b.label and not b.disabled for b in at.button)

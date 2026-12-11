@@ -290,6 +290,18 @@ def add_words_to_deck(conn, deck_id: int, word_ids: Iterable[int]) -> int:
     return after - before
 
 
+def set_deck_words(conn, deck_id: int, word_ids: Iterable[int]) -> None:
+    """Заменяет состав набора (слова в словаре остаются)."""
+    conn.execute("DELETE FROM deck_words WHERE deck_id = ?", (deck_id,))
+    add_words_to_deck(conn, deck_id, word_ids)
+
+
+def deck_words(conn, deck_id: int) -> list[str]:
+    return [r[0] for r in conn.execute(
+        "SELECT w.word FROM deck_words dw JOIN vocabulary w ON w.id = dw.word_id WHERE dw.deck_id = ? "
+        "ORDER BY w.word", (deck_id,))]
+
+
 _DUE = "(w.due_at IS NULL OR w.due_at <= datetime('now'))"
 
 

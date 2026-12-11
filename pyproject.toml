@@ -1,0 +1,32 @@
+# Tool configuration only (the app is run with `streamlit run app.py`, not installed).
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [".venv", "data", "sample_videos", "media_temp", "static"]
+
+[tool.ruff.lint]
+# Defaults (pyflakes + core pycodestyle) plus bugbear for real bugs.
+# Kept small on purpose: the PostToolUse hook auto-fixes these on every edit.
+select = ["E4", "E7", "E9", "F", "B"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.pyright]
+include = ["app.py", "lang_analyser", "ui"]
+exclude = [".venv", "data", "sample_videos", "**/__pycache__"]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.12"
+typeCheckingMode = "basic"
+# Skip inferring types from untyped library sources (pandas/streamlit): far less RAM.
+useLibraryCodeForTypes = false
+
+[tool.coverage.run]
+source = ["lang_analyser", "ui"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

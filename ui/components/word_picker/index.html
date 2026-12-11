@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<!-- Двухколоночный выбор слов перетаскиванием (Streamlit-компонент без сборки).
+     args: {pool: [{key, count, videos, tier, tr, forms, known}], chosen: [key], tiers: [число], version}
+     value: [key] — текущий список «Учить» (в порядке, который задал пользователь). -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --bg:#fff; --fg:#262730; --mute:#808495; --line:#e6e9ef; --acc:#ff4b4b; --hi:#fff3f3; }
+  body.dark { --bg:#0e1117; --fg:#fafafa; --mute:#a3a8b8; --line:#31333f; --hi:#2b1d1f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px "Source Sans Pro", sans-serif; color:var(--fg); background:transparent; }
+  .bar { display:flex; gap:6px; align-items:center; margin-bottom:6px; flex-wrap:wrap; }
+  input, select, button { font:inherit; color:var(--fg); background:var(--bg); border:1px solid var(--line);
+                          border-radius:6px; padding:4px 8px; }
+  button { cursor:pointer; }
+  button:hover { border-color:var(--acc); color:var(--acc); }
+  .cols { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .col { border:1px solid var(--line); border-radius:8px; padding:6px; display:flex; flex-direction:column; }
+  .col h4 { margin:2px 4px 6px; font-size:14px; display:flex; justify-content:space-between; gap:6px; }
+  .list { height:360px; overflow-y:auto; border-radius:6px; padding:2px; }
+  .list.over { background:var(--hi); outline:2px dashed var(--acc); }
+  .w { display:flex; justify-content:space-between; gap:8px; padding:4px 8px; margin:2px 0; border:1px solid var(--line);
+       border-radius:6px; cursor:grab; user-select:none; background:var(--bg); }
+  .w:hover { border-color:var(--acc); }
+  .w.dragging { opacity:.4; }
+  .w .k { font-weight:600; }
+  .w .m { color:var(--mute); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .hint { color:var(--mute); font-size:12px; margin-top:4px; }
+  .empty { color:var(--mute); text-align:center; padding:30px 8px; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <select id="tier" title="Какие слова плана показывать слева"></select>
+  <input id="q" placeholder="поиск…" size="12">
+  <label><input type="checkbox" id="hideKnown"> скрыть слова из словаря</label>
+</div>
+<div class="cols">
+  <div class="col">
+    <h4><span>Слова плана <span id="nPool"></span></span>
+        <button id="allIn" title="Перенести все видимые слова в список">Все →</button></h4>
+    <div class="list" id="pool" data-side="pool"></div>
+  </div>
+  <div class="col">
+    <h4><span>Учить <span id="nChosen"></span></span>
+        <button id="clear" title="Вернуть все слова обратно">← Очистить</button></h4>
+    <div class="list" id="chosen" data-side="chosen"></div>
+  </div>
+</div>
+<div class="hint">Перетаскивайте слова между колонками (и внутри «Учить» — чтобы поменять порядок).
+  Клик — тоже переносит слово.</div>
+
+<script>
+const send = (type, extra) => window.parent.postMessage(Object.assign({isStreamlitMessage: true, type}, extra), "*");
+const setHeight = () => send("streamlit:setFrameHeight", {height: document.body.scrollHeight + 4});
+
+let pool = [], byKey = {}, chosen = [], version = null, dragKey = null;
+const $ = id => document.getElementById(id);
+
+function emit() { send("streamlit:setComponentValue", {value: chosen.slice(), dataType: "json"}); }
+
+function item(w) {
+  const el = document.createElement("div");
+  el.className = "w"; el.draggable = true; el.dataset.key = w.key;
+  const meta = [w.known ? "✓" : "", w.tr || "", `×${w.count}`, w.tier ? `${w.tier}%` : ""].filter(Boolean).join(" · ");
+  el.innerHTML = `<span class="k"></span><span class="m"></span>`;
+  el.firstChild.textContent = w.key;
+  el.lastChild.textContent = meta;
+  if (w.forms && w.forms.length > 1) el.title = "Формы: " + w.forms.join(", ");
+  el.addEventListener("dragstart", e => { dragKey = w.key; el.classList.add("dragging");
+                                          e.dataTransfer.setData("text/plain", w.key); });
+  el.addEventListener("dragend", () => { dragKey = null; el.classList.remove("dragging"); });
+  el.addEventListener("click", () => move(w.key, chosen.includes(w.key) ? "pool" : "chosen"));
+  return el;
+}
+
+function visiblePool() {
+  const tier = $("tier").value, q = $("q").value.trim().toLowerCase(), hide = $("hideKnown").checked;
+  const inChosen = new Set(chosen);
+  return pool.filter(w => !inChosen.has(w.key)
+    && (tier === "all" || (w.tier !== null && w.tier <= +tier))
+    && (!hide || !w.known)
+    && (!q || w.key.includes(q) || (w.forms || []).some(f => f.includes(q)) || (w.tr || "").toLowerCase().includes(q)));
+}
+
+function draw() {
+  const vis = visiblePool();
+  const p = $("pool"); p.replaceChildren(...vis.slice(0, 1500).map(item));
+  if (!vis.length) p.innerHTML = '<div class="empty">Пусто</div>';
+  const c = $("chosen"); c.replaceChildren(...chosen.filter(k => byKey[k]).map(k => item(byKey[k])));
+  if (!chosen.length) c.innerHTML = '<div class="empty">Перетащите сюда слова,<br>которые хотите учить</div>';
+  $("nPool").textContent = `(${vis.length})`;
+  $("nChosen").textContent = `(${chosen.length})`;
+  setHeight();
+}
+
+function move(key, side, beforeKey) {
+  chosen = chosen.filter(k => k !== key);
+  if (side === "chosen") {
+    const i = beforeKey ? chosen.indexOf(beforeKey) : -1;
+    if (i >= 0) chosen.splice(i, 0, key); else chosen.push(key);
+  }
+  draw(); emit();
+}
+
+for (const list of [$("pool"), $("chosen")]) {
+  list.addEventListener("dragover", e => { e.preventDefault(); list.classList.add("over"); });
+  list.addEventListener("dragleave", () => list.classList.remove("over"));
+  list.addEventListener("drop", e => {
+    e.preventDefault(); list.classList.remove("over");
+    const key = dragKey || e.dataTransfer.getData("text/plain");
+    if (!key) return;
+    const target = e.target.closest(".w");
+    move(key, list.dataset.side, target && target.dataset.key !== key ? target.dataset.key : null);
+  });
+}
+$("allIn").onclick = () => { const add = visiblePool().map(w => w.key); chosen = chosen.concat(add); draw(); emit(); };
+$("clear").onclick = () => { chosen = []; draw(); emit(); };
+for (const id of ["tier", "q", "hideKnown"]) $(id).addEventListener("input", draw);
+
+window.addEventListener("message", e => {
+  if (!e.data || e.data.type !== "streamlit:render") return;
+  const a = e.data.args;
+  document.body.classList.toggle("dark", !!(e.data.theme && e.data.theme.base === "dark"));
+  if (a.version === version) return;           // повторный рендер Streamlit не сбрасывает выбор
+  version = a.version;
+  pool = a.pool; byKey = Object.fromEntries(pool.map(w => [w.key, w]));
+  chosen = (a.chosen || []).filter(k => byKey[k]);
+  const sel = $("tier");
+  sel.replaceChildren(...a.tiers.map(t => new Option(`до ${t}% покрытия`, t)), new Option("все слова плана", "all"));
+  sel.value = a.tiers.length ? String(a.tiers[0]) : "all";
+  draw();
+});
+send("streamlit:componentReady", {apiVersion: 1});
+</script>
+</body>
+</html>

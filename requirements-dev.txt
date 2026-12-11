@@ -1,0 +1,9 @@
+# Dev tools: uv pip install -r requirements-dev.txt
+# (runtime deps minus openai-whisper, which isn't imported by the app and pulls ~2 GB of torch)
+streamlit>=1.40
+simplemma
+pandas
+pytest>=8
+pytest-cov
+ruff
+pyright[nodejs]

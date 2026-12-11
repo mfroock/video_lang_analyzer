@@ -180,7 +180,7 @@ def _quiz(color):
                        "в словаре) или карточки с фразами из фильма.")
             st.session_state.pop("quiz", None)
         else:
-            st.session_state.quiz = {"questions": questions, "pos": 0, "score": 0, "answered": None, "mistakes": []}
+            st.session_state.quiz = new_quiz_state(questions)
 
     quiz = st.session_state.get("quiz")
     if not quiz:
@@ -188,6 +188,16 @@ def _quiz(color):
                    "Ответы тоже двигают интервалы повторения.")
         return
 
+    quiz_session("quiz", color)
+
+
+def new_quiz_state(questions):
+    return {"questions": questions, "pos": 0, "score": 0, "answered": None, "mistakes": []}
+
+
+def quiz_session(state_key: str, color: str) -> bool:
+    """Рисует текущий вопрос квиза из session_state[state_key] или итог. True — квиз окончен."""
+    quiz = st.session_state[state_key]
     qs, pos = quiz["questions"], quiz["pos"]
     if pos >= len(qs):
         st.success(f"Результат: **{quiz['score']} из {len(qs)}**")
@@ -195,7 +205,7 @@ def _quiz(color):
             st.markdown("**Стоит повторить:**")
             for q in quiz["mistakes"]:
                 st.markdown(f"- **{html.escape(q.word)}** — {html.escape(q.answer)}")
-        return
+        return True
 
     q = qs[pos]
     st.progress(pos / len(qs), text=f"Вопрос {pos + 1} из {len(qs)} · верно {quiz['score']}")
@@ -205,11 +215,11 @@ def _quiz(color):
             ctx = html.escape(q.context).replace(lessons.BLANK, f'<b style="color:{color}">{lessons.BLANK}</b>')
             st.markdown(f'<div style="font-size:20px;padding:6px 0 10px">«{ctx}»</div>', unsafe_allow_html=True)
 
-        choice = st.radio("Ответ", q.options, index=None, key=f"quiz_choice_{id(qs)}_{pos}",
+        choice = st.radio("Ответ", q.options, index=None, key=f"{state_key}_choice_{id(qs)}_{pos}",
                           disabled=quiz["answered"] is not None, label_visibility="collapsed")
 
         if quiz["answered"] is None:
-            if st.button("Проверить", type="primary", disabled=choice is None, key=f"quiz_check_{pos}"):
+            if st.button("Проверить", type="primary", disabled=choice is None, key=f"{state_key}_check_{pos}"):
                 correct = choice == q.answer
                 quiz["answered"] = choice
                 quiz["score"] += int(correct)
@@ -218,19 +228,22 @@ def _quiz(color):
                 with db.session() as conn:
                     repository.apply_review(conn, q.word_id, "good" if correct else "again")
                 st.rerun()
-            return
+            return False
 
         if quiz["answered"] == q.answer:
             st.success("Верно! ✅")
         else:
             st.error(f"Неверно. Правильный ответ: **{q.answer}**")
+        if q.kind == "cloze" and q.answer.lower() != q.word:
+            st.caption(f"«{q.answer}» — форма слова **{q.word}**")
         if q.example:
-            st.markdown(f"«{_highlight(q.example['text'], q.word, color)}»", unsafe_allow_html=True)
-            clip_button(q.example["video_id"], q.example["start"], q.example["end"], key=f"quiz_{pos}")
-        if st.button("Дальше →", type="primary", key=f"quiz_next_{pos}"):
+            st.markdown(f"«{_highlight(q.example['text'], q.answer.lower() if q.kind == 'cloze' else q.word, color)}»", unsafe_allow_html=True)
+            clip_button(q.example["video_id"], q.example["start"], q.example["end"], key=f"{state_key}_{pos}")
+        if st.button("Дальше →", type="primary", key=f"{state_key}_next_{pos}"):
             quiz["pos"] += 1
             quiz["answered"] = None
             st.rerun()
+    return False
 
 
 # ---------------- создать из фильма ----------------

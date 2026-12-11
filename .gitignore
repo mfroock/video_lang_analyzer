@@ -25,3 +25,10 @@ data/
 # Демо-данные: в git только субтитры
 sample_videos/*
 !sample_videos/*.srt
+
+# Claude Code personal settings
+.claude/settings.local.json
+.ruff_cache/
+.coverage
+htmlcov/
+.claude/.last-tested

@@ -6,15 +6,21 @@
 мгновенно из сохранённого корпуса.
 """
 import math
+from pathlib import Path
 
 import altair as alt
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 from lang_analyser import db, repository
 from lang_analyser import spanish
 from lang_analyser import study_plan as sp
 from lang_analyser.models import STATUSES
+from ui import lesson
+
+_word_picker = components.declare_component(
+    "word_picker", path=str(Path(__file__).parent / "components" / "word_picker"))
 
 KEY = "sp_result"
 MODE_LABELS = {"corpus": "По всем токенам набора", "balanced": "Поровну на каждое видео"}
@@ -216,6 +222,18 @@ def _results(res, translations):
         st.caption(f"«Недостижимо» — даже все {len(plan.items)} кандидатов (с учётом «мин. вхождений») "
                    f"дают только {_pct(plan.max_coverage * 100)}.")
 
+    st.session_state["sp_pool"] = {
+        "ids": res["ids"],
+        "titles": [v.title for v in corpus.videos],
+        "tiers": [t.target for t in plan.tiers if t.reachable],
+        "items": [{"key": it.key, "count": it.count, "videos": it.videos, "tier": it.tier,
+                   "tr": translations.get(it.key) or "", "forms": list(it.forms), "known": it.key in in_vocab}
+                  for it in plan.items],
+    }
+    if st.button("🎯 Выбрать слова и учить", type="primary", disabled=not plan.items, key="sp_learn_top",
+                 help="Перетащите нужные слова в список — и сразу квиз по ним."):
+        _picker_dialog()
+
     # 3. кривая
     st.altair_chart(_coverage_chart(plan, plan.tiers), width="stretch")
 
@@ -287,8 +305,10 @@ def _study_list(plan, targets, titles, translations, in_vocab=frozenset()):
     items = plan.items[:limit]
 
     n_videos = plan.n_videos
+    mark_all = st.checkbox(f"Отметить все ({len(items)})", key="sp_mark_all",
+                           help="Отметить все слова списка — например, чтобы добавить их в словарь одной кнопкой.")
     df = pd.DataFrame([{
-        "Знаю": False,
+        "Знаю": mark_all,
         "#": it.rank,
         "Слово": it.key,
         "В словаре": "✓" if it.key in in_vocab else "",
@@ -305,7 +325,7 @@ def _study_list(plan, targets, titles, translations, in_vocab=frozenset()):
     if not any(it.key in in_vocab for it in items):
         df = df.drop(columns="В словаре")
     edited = st.data_editor(
-        df, key=f"sp_list_{st.session_state.get('sp_list_rev', 0)}", hide_index=True, width="stretch",
+        df, key=f"sp_list_{st.session_state.get('sp_list_rev', 0)}_{tier}_{mark_all}", hide_index=True, width="stretch",
         disabled=[c for c in df.columns if c != "Знаю"],
         column_config={"Знаю": st.column_config.CheckboxColumn("✓", help="Отметить как уже известное"),
                        "Покрытие после": st.column_config.NumberColumn(format="%.2f%%"),
@@ -320,6 +340,7 @@ def _study_list(plan, targets, titles, translations, in_vocab=frozenset()):
         with db.session() as conn:
             added = repository.mark_known(conn, picked, status=status)
         st.session_state["sp_list_rev"] = st.session_state.get("sp_list_rev", 0) + 1
+        st.session_state.pop("sp_mark_all", None)
         _flash(f"Добавлено в словарь: {added}. План пересчитан с учётом новых слов.")
         st.rerun()
 
@@ -333,9 +354,109 @@ def _study_list(plan, targets, titles, translations, in_vocab=frozenset()):
                        "text/tab-separated-values", width="stretch")
 
 
+# ---------------- выбрать слова → квиз ----------------
+
+def _plan_deck(conn, pool):
+    name = sp.plan_deck_name(pool["titles"])
+    existing = [d for d in repository.list_decks(conn) if d.name == name]
+    if existing:
+        return existing[0].id, name
+    ids = pool["ids"]
+    return repository.create_deck(conn, name, ids[0] if len(ids) == 1 else None), name
+
+
+def _start_quiz(keys, save=True) -> bool:
+    """Слова -> в словарь (статус «учу») с фразами из фильмов, в отдельный набор плана; собирает квиз."""
+    pool = st.session_state["sp_pool"]
+    by_key = {it["key"]: it for it in pool["items"]}
+    keys = [k for k in dict.fromkeys(keys) if k in by_key]
+    with db.session() as conn:
+        infos = [i for i in sp.discover(conn) if i.video_id in pool["ids"]]
+        examples = sp.find_examples(sp.load_sources(conn, infos), {k: by_key[k]["forms"] for k in keys})
+        word_ids = {k: repository.ensure_word(conn, k) for k in keys}
+        for k in keys:
+            for ex in examples[k]:
+                repository.add_example(conn, word_ids[k], ex.video_id, ex.start, ex.end, ex.text)
+        deck_name = st.session_state.get("sp_quiz_meta", {}).get("deck", "")
+        if save:
+            deck_id, deck_name = _plan_deck(conn, pool)
+            repository.set_deck_words(conn, deck_id, word_ids.values())
+        translations = {e.word: e.translation for e in repository.list_vocabulary(conn) if e.translation}
+    if save:
+        st.session_state.setdefault("sp_chosen", {})[pool["ids"]] = keys
+    distractors = [it["forms"][0] for it in pool["items"][:400] if it["forms"]]
+    questions = sp.build_plan_quiz(keys, examples, translations, word_ids, distractors)
+    if not questions:
+        _flash("Не из чего собрать вопросы: для выбранных слов нет фраз в субтитрах и переводов.", "warning")
+        return False
+    st.session_state["sp_quiz"] = lesson.new_quiz_state(questions)
+    st.session_state["sp_quiz_meta"] = {"keys": keys, "deck": deck_name,
+                                        "skipped": [k for k in keys if k not in {q.word for q in questions}]}
+    return True
+
+
+@st.dialog("🎯 Слова для изучения", width="large")
+def _picker_dialog():
+    pool = st.session_state["sp_pool"]
+    keys = {it["key"] for it in pool["items"]}
+    initial = st.session_state.get("sp_chosen", {}).get(pool["ids"])
+    if initial is None:
+        with db.session() as conn:
+            name = sp.plan_deck_name(pool["titles"])
+            deck = next((d for d in repository.list_decks(conn) if d.name == name), None)
+            initial = repository.deck_words(conn, deck.id) if deck else []
+    initial = [k for k in initial if k in keys]
+
+    rev = st.session_state.setdefault("sp_pick_rev", 0)
+    value = _word_picker(pool=pool["items"], chosen=initial, tiers=pool["tiers"], version=rev,
+                         key=f"sp_picker_{rev}", default=None)
+    chosen = initial if value is None else value
+    st.caption(f"Список сохраняется как набор «{sp.plan_deck_name(pool['titles'])}» — его же можно учить "
+               "во вкладке «Урок» (карточки, «Написать слово»). Слова попадут в словарь со статусом «учу».")
+    c1, c2 = st.columns(2)
+    if c1.button(f"🚀 Начать квиз ({len(chosen)})", type="primary", disabled=not chosen, width="stretch"):
+        st.session_state["sp_pick_rev"] = rev + 1
+        _start_quiz(chosen)
+        st.rerun()
+    if c2.button("💾 Только сохранить", disabled=not chosen, width="stretch"):
+        st.session_state["sp_pick_rev"] = rev + 1
+        _start_quiz(chosen)
+        st.session_state.pop("sp_quiz", None)
+        _flash(f"Список сохранён: {len(chosen)} слов.")
+        st.rerun()
+
+
+def _quiz_screen(color):
+    meta = st.session_state["sp_quiz_meta"]
+    st.markdown(f"#### 🎯 Квиз · {meta['deck']} · слов: {len(meta['keys'])}")
+    c1, c2, _ = st.columns([1, 1, 3])
+    if c1.button("✏️ Изменить список", width="stretch", key="sp_q_edit"):
+        _picker_dialog()
+    if c2.button("⬅ К плану", width="stretch", key="sp_q_back"):
+        st.session_state.pop("sp_quiz")
+        st.rerun()
+    if meta["skipped"]:
+        st.caption(f"Без вопроса (нет фразы и перевода): {', '.join(meta['skipped'])}")
+
+    if lesson.quiz_session("sp_quiz", color):
+        mistakes = sorted({q.word for q in st.session_state["sp_quiz"]["mistakes"]})
+        b1, b2, _ = st.columns([1, 1, 3])
+        if b1.button("🔁 Ещё раз", type="primary", width="stretch", key="sp_q_again"):
+            _start_quiz(meta["keys"], save=False)
+            st.rerun()
+        if mistakes and b2.button(f"🎯 Только ошибки ({len(mistakes)})", width="stretch", key="sp_q_mist"):
+            keys = meta["keys"]
+            if _start_quiz(mistakes, save=False):
+                st.session_state["sp_quiz_meta"]["keys"] = keys   # «Ещё раз» — снова по всему списку
+            st.rerun()
+
+
 # ---------------- вкладка ----------------
 
-def render():
+def render(color: str = "#ff4b4b"):
+    if st.session_state.get("sp_quiz") is not None and st.session_state.get("sp_pool"):
+        _quiz_screen(color)
+        return
     st.caption("Выберите несколько видео (сезон, курс, список «посмотреть») — получите минимальный список "
                "слов для нужного покрытия и порядок просмотра.")
     with db.session() as conn:

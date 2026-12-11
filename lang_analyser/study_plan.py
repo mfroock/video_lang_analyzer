@@ -676,3 +676,95 @@ def load_sources(conn, infos: Iterable[SourceInfo]) -> list[tuple[int, str, list
             subs = []
         out.append((info.video_id, info.title, subs))
     return out
+
+
+# ---------- квиз по выбранным словам плана ----------
+
+@dataclass(frozen=True)
+class CueExample:
+    video_id: int
+    start: float
+    end: float
+    text: str
+    form: str                  # форма слова, которая стоит во фразе (её и пропускаем)
+
+
+def find_examples(sources: Iterable[tuple[int, str, list[Subtitle]]], forms: dict[str, Iterable[str]],
+                  per_key: int = 3) -> dict[str, list[CueExample]]:
+    """Фразы с таймкодами для выбранных ключей плана. forms — ключ -> его формы в нижнем
+    регистре (как в StudyItem.forms): лемма *saber* найдётся по *sé, sabía*.
+    Короткие «удобные» фразы идут первыми, одинаковый текст не повторяется."""
+    by_form: dict[str, list[str]] = {}
+    for key, fs in forms.items():
+        for f in set(fs) | {key}:
+            by_form.setdefault(f.lower(), []).append(key)
+    found: dict[str, list[CueExample]] = {k: [] for k in forms}
+    seen: dict[str, set[str]] = {k: set() for k in forms}
+    for video_id, _title, subs in sources:
+        for cue in clean_cues(subs):
+            for surface in words(cue.text):
+                low = surface.lower()
+                for key in by_form.get(low, ()):
+                    if cue.text.lower() not in seen[key]:
+                        seen[key].add(cue.text.lower())
+                        found[key].append(CueExample(video_id, cue.start, cue.end, cue.text, low))
+    for key, exs in found.items():
+        exs.sort(key=lambda e: (not _good_example(e.text), len(e.text)))
+        found[key] = exs[:per_key]
+    return found
+
+
+def build_plan_quiz(keys: list[str], examples: dict[str, list[CueExample]], translations: dict[str, str],
+                    word_ids: dict[str, int], distractor_forms: Iterable[str] = (),
+                    seed: Optional[int] = None) -> list:
+    """По вопросу на каждое выбранное слово (в случайном порядке):
+    cloze — фраза из фильма с пропуском, варианты — формы (ответ — форма, стоящая во фразе);
+    translate — «как переводится», если у слова есть перевод и хватает чужих переводов.
+    Слово без фраз и без перевода пропускается."""
+    import random
+    from .lessons import BLANK, Question, make_cloze
+    rng = random.Random(seed)
+    chosen = set(keys)
+    other_tr = [t for k, t in translations.items() if t and k not in chosen] + \
+               [translations[k] for k in keys if translations.get(k)]
+    form_pool = [e.form for k in keys for e in examples.get(k, [])[:1]] + list(distractor_forms)
+
+    def distract(correct: str, pool: list[str], n: int = 3) -> list[str]:
+        seen, out = {correct.strip().lower()}, []
+        for p in rng.sample(pool, len(pool)):
+            low = (p or "").strip().lower()
+            if low and low not in seen:
+                seen.add(low)
+                out.append(p.strip())
+                if len(out) == n:
+                    break
+        return out if len(out) == n else []
+
+    questions = []
+    for key in rng.sample(keys, len(keys)):
+        kinds = []
+        tr = (translations.get(key) or "").strip()
+        if tr:
+            wrong = distract(tr, other_tr)
+            if wrong:
+                kinds.append(Question("translate", word_ids[key], key, f"Как переводится «{key}»?",
+                                      rng.sample([tr] + wrong, 4), tr))
+        for ex in examples.get(key, []):
+            cloze = make_cloze(ex.text, ex.form)
+            wrong = distract(ex.form, form_pool)
+            if cloze and BLANK in cloze and wrong:
+                kinds.append(Question("cloze", word_ids[key], key, "Какое слово пропущено во фразе из фильма?",
+                                      rng.sample([ex.form] + wrong, 4), ex.form, context=cloze,
+                                      example={"video_id": ex.video_id, "start": ex.start, "end": ex.end,
+                                               "text": ex.text}))
+                break
+        if kinds:
+            questions.append(rng.choice(kinds))
+    return questions
+
+
+def plan_deck_name(titles: list[str]) -> str:
+    """Отдельный список слов на каждый набор видео (серия, сезон…)."""
+    titles = sorted(titles)
+    head = ", ".join(titles[:3]) + (f" и ещё {len(titles) - 3}" if len(titles) > 3 else "")
+    return f"🧭 План: {head}"

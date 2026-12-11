@@ -1,4 +1,3 @@
-import math
 
 import pytest
 
@@ -289,3 +288,54 @@ def test_sidecar_cp1252_is_decoded(tmp_path):
     srt = tmp_path / "ep.srt"
     srt.write_bytes("1\n00:00:01,000 --> 00:00:02,000\n¿Qué pasó, mamá?\n".encode("cp1252"))
     assert [s.text for s in study_plan.read_sidecar(srt)] == ["¿Qué pasó, mamá?"]
+
+
+# ---------- квиз по выбранным словам ----------
+
+def test_find_examples_matches_forms_with_timings():
+    from lang_analyser.study_plan import find_examples
+    src = [(1, "A", subs("Yo no sé nada.", "Ella sabía todo.", "Otra cosa.")),
+           (2, "B", subs("¿Sabía usted?"))]
+    ex = find_examples(src, {"saber": ["sé", "sabía"], "cosa": ["cosa"]})
+    assert {e.form for e in ex["saber"]} == {"sé", "sabía"}
+    assert all(e.end > e.start for e in ex["saber"])
+    assert ex["cosa"][0].text == "Otra cosa." and ex["cosa"][0].video_id == 1
+    assert len(find_examples(src, {"saber": ["sé", "sabía"]}, per_key=1)["saber"]) == 1
+
+
+def test_build_plan_quiz_blanks_the_form_and_uses_translations():
+    from lang_analyser.lessons import BLANK
+    from lang_analyser.study_plan import CueExample, build_plan_quiz
+    examples = {
+        "saber": [CueExample(1, 1.0, 2.0, "Yo no sé nada.", "sé")],
+        "casa": [CueExample(1, 3.0, 4.0, "Mi casa es grande.", "casa")],
+        "perro": [],
+    }
+    ids = {"saber": 1, "casa": 2, "perro": 3}
+    qs = build_plan_quiz(["saber", "casa", "perro"], examples, {}, ids,
+                         distractor_forms=["gato", "mesa", "rojo", "agua"], seed=1)
+    assert {q.word for q in qs} == {"saber", "casa"}             # без фразы и перевода — без вопроса
+    q = next(q for q in qs if q.word == "saber")
+    assert q.kind == "cloze" and q.answer == "sé" and BLANK in q.context and "sé" in q.options
+    assert len(set(q.options)) == 4 and q.word_id == 1
+
+    tr = {"perro": "собака", "a": "1", "b": "2", "c": "3"}
+    qs = build_plan_quiz(["perro"], examples, tr, ids, seed=1)
+    assert qs[0].kind == "translate" and qs[0].answer == "собака"
+
+
+def test_plan_deck_name_is_stable_for_a_video_set():
+    from lang_analyser.study_plan import plan_deck_name
+    assert plan_deck_name(["B", "A"]) == plan_deck_name(["A", "B"]) == "🧭 План: A, B"
+    assert plan_deck_name(list("ABCDE")).endswith("и ещё 2")
+
+
+def test_set_deck_words_replaces_contents(tmp_path):
+    with db.session(tmp_path / "t.db") as conn:
+        db.init_db(conn)
+        deck = repository.create_deck(conn, "d")
+        a, b, c = (repository.ensure_word(conn, w) for w in ("a", "b", "c"))
+        repository.set_deck_words(conn, deck, [a, b])
+        repository.set_deck_words(conn, deck, [b, c])
+        assert repository.deck_words(conn, deck) == ["b", "c"]
+        assert len(repository.list_vocabulary(conn)) == 3       # слова из словаря не удаляются
