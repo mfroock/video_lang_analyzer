@@ -180,7 +180,7 @@ def _results(res, translations):
         return
 
     in_vocab = sp.known_keys(translations, _normalizer(res.get("use_lemmas")))
-    from_zero = st.toggle("Полный список с нуля (не учитывать мой словарь)", key="sp_from_zero",
+    from_zero = st.toggle("Полный список с нуля (не учитывать мой словарь)", value=True, key="sp_from_zero",
                           help="Пороги и список считаются так, будто вы не знаете ни одного слова: "
                                "видны все слова, нужные для 80%, 85%… Слова из словаря помечены ✓.")
     known = set() if from_zero else in_vocab
