@@ -225,3 +225,80 @@ def _lemma_once(w: str) -> str:
     if lemma in FUNCTION_WORDS and lemma != w:
         return w
     return _strip_reflexive(lemma)
+
+
+# ---------- транскрипция кириллицей ----------
+
+_VOW = "aeiouáéíóúü"
+_ACC = {"á": "a", "é": "e", "í": "i", "ó": "o", "ú": "u", "ü": "u"}
+_CYR_V = {"a": "а", "e": "е", "i": "и", "o": "о", "u": "у"}
+_IOT = {"a": "я", "e": "е", "i": "и", "o": "йо", "u": "ю"}      # ll/y + гласная
+_CONS = {"b": "б", "v": "б", "d": "д", "f": "ф", "k": "к", "m": "м", "n": "н", "p": "п", "r": "р",
+         "s": "с", "t": "т", "z": "с", "w": "у", "x": "кс", "j": "х", "h": ""}
+_STRESS = "́"
+
+
+def _cyr_word(w: str) -> str:
+    """Одно слово (нижний регистр) -> примерное чтение кириллицей. Ударение — только где оно написано."""
+    out, i, n = [], 0, len(w)
+
+    def nxt(k=1):
+        return w[i + k] if i + k < n else ""
+
+    def vowel(ch):
+        base = _ACC.get(ch, ch)
+        prev = "".join(out).replace(_STRESS, "")[-1:]           # по выводу: в *que, gue* u немая
+        if base == "e" and (not prev or prev in "аоуэ"):
+            return "э" + (_STRESS if ch == "é" else "")
+        return _CYR_V[base] + (_STRESS if ch in "áéíóú" else "")
+
+    while i < n:
+        c = w[i]
+        if c in _VOW:
+            out.append(vowel(c))
+        elif c == "c" and nxt() == "h":
+            out.append("ч")
+            i += 1
+        elif (c == "l" and nxt() == "l") or (c == "y" and nxt() in _VOW and nxt()):
+            i += 1 if c == "l" else 0
+            v = nxt()
+            if v and v in _VOW:
+                base = _ACC.get(v, v)
+                out.append(_IOT[base] + (_STRESS if v in "áéíóú" else ""))
+                i += 1
+            else:
+                out.append("й")
+        elif c == "y":
+            out.append("й" if i and w[i - 1] in _VOW else "и")
+        elif c in "qg" and nxt() == "u" and nxt(2) in ("e", "i", "é", "í"):
+            out.append("к" if c == "q" else "г")              # que, gui: u немая
+            i += 1
+        elif c == "g":
+            out.append("х" if nxt() in ("e", "i", "é", "í") else "г")
+        elif c == "c":
+            out.append("с" if nxt() in ("e", "i", "é", "í") else "к")
+        elif c == "q":
+            out.append("к")
+        elif c == "ñ":
+            soft = {"a": "я", "á": "я" + _STRESS, "u": "ю", "ú": "ю" + _STRESS}.get(nxt())
+            out.append("нь" + (soft or ""))
+            i += 1 if soft else 0
+        elif c == "l":
+            out.append("л" if nxt() and nxt() in _VOW else "ль")
+        elif c == "r" and nxt() == "r":
+            out.append("р")
+            i += 1
+        else:
+            out.append(_CONS.get(c, c))
+        i += 1
+    return "".join(out)
+
+
+def to_cyrillic(text: str) -> str:
+    """Испанский текст -> «как читается» русскими буквами (приблизительно, для подсказки в квизе):
+    *¿Qué quieres?* -> *¿Ке́ киерес?*. Знаки препинания и пробелы сохраняются."""
+    def word(m):
+        w = m.group(0)
+        cyr = _cyr_word(w.lower())
+        return cyr[:1].upper() + cyr[1:] if w[:1].isupper() else cyr
+    return re.sub(r"[a-záéíóúüñ]+", word, text or "", flags=re.I)

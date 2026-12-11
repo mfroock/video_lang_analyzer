@@ -152,3 +152,5 @@ def test_plan_cards_mode_and_qwen_translate_button(app, monkeypatch):
     assert not at.exception
     assert at.session_state["sp_quiz_meta"]["mode"] == "cards"
     assert all(q.kind == "translate" for q in at.session_state["sp_quiz"]["questions"])
+    md = " ".join(m.value for m in at.markdown)
+    assert "[" in md and "#808495" in md                           # чтение кириллицей рядом со словом

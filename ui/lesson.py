@@ -6,7 +6,7 @@ import random
 import pandas as pd
 import streamlit as st
 
-from lang_analyser import bootstrap, db, lessons, repository
+from lang_analyser import bootstrap, db, lessons, repository, spanish
 from lang_analyser.matching import tokenize
 
 MODES = ["🎬 Перед просмотром", "🃏 Карточки", "✍️ Написать слово", "❓ Квиз",
@@ -195,6 +195,11 @@ def new_quiz_state(questions):
     return {"questions": questions, "pos": 0, "score": 0, "answered": None, "mistakes": []}
 
 
+def _reading(text: str, tag: str = "div") -> str:
+    """Чтение испанского текста русскими буквами — серым, в квадратных скобках."""
+    return f'<{tag} style="color:#808495;font-size:0.85em">[{html.escape(spanish.to_cyrillic(text))}]</{tag}>'
+
+
 def quiz_session(state_key: str, color: str) -> bool:
     """Рисует текущий вопрос квиза из session_state[state_key] или итог. True — квиз окончен."""
     quiz = st.session_state[state_key]
@@ -210,10 +215,14 @@ def quiz_session(state_key: str, color: str) -> bool:
     q = qs[pos]
     st.progress(pos / len(qs), text=f"Вопрос {pos + 1} из {len(qs)} · верно {quiz['score']}")
     with st.container(border=True):
-        st.markdown(f"#### {html.escape(q.prompt)}")
+        w = html.escape(q.word)
+        st.markdown("#### " + html.escape(q.prompt).replace(f"«{w}»", f"«{w}» {_reading(q.word, 'span')}"),
+                    unsafe_allow_html=True)
         if q.context:
             ctx = html.escape(q.context).replace(lessons.BLANK, f'<b style="color:{color}">{lessons.BLANK}</b>')
             st.markdown(f'<div style="font-size:20px;padding:6px 0 10px">«{ctx}»</div>', unsafe_allow_html=True)
+            if lessons.BLANK not in q.context:              # в фразе с пропуском чтение подсказало бы ответ
+                st.markdown(_reading(q.context), unsafe_allow_html=True)
 
         choice = st.radio("Ответ", q.options, index=None, key=f"{state_key}_choice_{id(qs)}_{pos}",
                           disabled=quiz["answered"] is not None, label_visibility="collapsed")
@@ -238,6 +247,7 @@ def quiz_session(state_key: str, color: str) -> bool:
             st.caption(f"«{q.answer}» — форма слова **{q.word}**")
         if q.example:
             st.markdown(f"«{_highlight(q.example['text'], q.answer.lower() if q.kind == 'cloze' else q.word, color)}»", unsafe_allow_html=True)
+            st.markdown(_reading(q.example["text"]), unsafe_allow_html=True)
             clip_button(q.example["video_id"], q.example["start"], q.example["end"], key=f"{state_key}_{pos}")
         if st.button("Дальше →", type="primary", key=f"{state_key}_next_{pos}"):
             quiz["pos"] += 1

@@ -112,3 +112,14 @@ def test_lemma_is_stable_under_second_pass(word):
 ])
 def test_known_simplemma_misfires_fixed(word, lemma):
     assert lemmatize(word) == lemma
+
+
+def test_to_cyrillic_reads_spanish_spelling():
+    from lang_analyser.spanish import to_cyrillic
+    assert to_cyrillic("¿Qué quieres?") == "¿Ке́ киерес?"            # qu, ue после немой u, ударение
+    assert to_cyrillic("La calle está llena") == "Ла кае эста́ ена"
+    assert to_cyrillic("Hoy hace buen tiempo") == "Ой асе буэн тиемпо"
+    assert to_cyrillic("gente guerra jamás") == "хенте гера хама́с"
+    assert to_cyrillic("niña España el perro") == "нинья Эспанья эль перо"
+    assert to_cyrillic("Me llamo Juan, ¡vale!") == "Ме ямо Хуан, ¡бале!"
+    assert to_cyrillic("") == ""
