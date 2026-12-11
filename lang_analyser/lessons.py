@@ -14,8 +14,10 @@ from .models import Subtitle
 
 # ---------- интервальные повторения ----------
 
-MAX_BOX = 5
-INTERVAL_DAYS = {1: 1, 2: 2, 3: 4, 4: 8, 5: 16}   # коробка -> через сколько дней повторить
+MAX_BOX = 7
+INTERVAL_DAYS = {1: 1, 2: 2, 3: 4, 4: 8, 5: 16, 6: 32, 7: 64}   # коробка -> через сколько дней повторить
+MASTERED_BOX = 5            # с этой коробки слово «выучено»; 6–7 — только реже повторять
+NEW_PER_DAY = 20            # сколько новых слов в день попадает в очередь повторения
 GRADES = ("again", "hard", "good")
 GRADE_LABELS = {"again": "❌ Не помню", "hard": "🤔 С трудом", "good": "✅ Помню"}
 
@@ -40,7 +42,7 @@ class ReviewResult:
 
 def next_review(box: int, grade: str, now: Optional[datetime] = None) -> ReviewResult:
     """again — в первую коробку и повторить сразу; hard — коробка та же, интервал вдвое короче;
-    good — следующая коробка. В последней коробке слово считается выученным."""
+    good — следующая коробка. С коробки MASTERED_BOX слово считается выученным."""
     if grade not in GRADES:
         raise ValueError(f"Неизвестная оценка: {grade!r}")
     now = now or utcnow()
@@ -55,7 +57,7 @@ def next_review(box: int, grade: str, now: Optional[datetime] = None) -> ReviewR
         new_box = min(box + 1, MAX_BOX)
         due = now + timedelta(days=INTERVAL_DAYS[new_box])
 
-    status = "mastered" if new_box >= MAX_BOX else "learning"
+    status = "mastered" if new_box >= MASTERED_BOX else "learning"
     return ReviewResult(new_box, due, status, grade != "again")
 
 

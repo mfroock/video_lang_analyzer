@@ -1,4 +1,5 @@
 """Все SQL-запросы приложения. UI работает только через эти функции."""
+from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -302,17 +303,28 @@ def deck_words(conn, deck_id: int) -> list[str]:
         "ORDER BY w.word", (deck_id,))]
 
 
-_DUE = "(w.due_at IS NULL OR w.due_at <= datetime('now'))"
+# Повторение: слово уже учили, и срок подошёл. Новое: ещё ни разу не повторяли
+# (слова, отмеченные «знаю» — status mastered, — новыми не считаются и в очередь не попадают).
+_REVIEW_DUE = "(w.last_reviewed_at IS NOT NULL AND (w.due_at IS NULL OR w.due_at <= datetime('now')))"
+_NEW = "(w.last_reviewed_at IS NULL AND w.status = 'learning')"
+
+
+def new_left_today(conn) -> int:
+    """Сколько новых слов ещё можно начать сегодня (лимит lessons.NEW_PER_DAY, день — по UTC)."""
+    started = conn.execute(
+        "SELECT COUNT(*) FROM vocabulary WHERE date(first_reviewed_at) = date('now')").fetchone()[0]
+    return max(lessons.NEW_PER_DAY - started, 0)
 
 
 def list_decks(conn) -> list[Deck]:
     rows = conn.execute(f"""
-        SELECT d.*, COUNT(w.id) AS word_count, COALESCE(SUM({_DUE}), 0) AS due_count
+        SELECT d.*, COUNT(w.id) AS word_count,
+               COALESCE(SUM({_REVIEW_DUE}), 0) + MIN(COALESCE(SUM({_NEW}), 0), ?) AS due_count
         FROM decks d
         LEFT JOIN deck_words dw ON dw.deck_id = d.id
         LEFT JOIN vocabulary w ON w.id = dw.word_id
         GROUP BY d.id ORDER BY d.id
-    """).fetchall()
+    """, (new_left_today(conn),)).fetchall()
     return [Deck(r["id"], r["name"], r["video_id"], r["created_at"], r["word_count"], r["due_count"]) for r in rows]
 
 
@@ -321,20 +333,26 @@ def delete_deck(conn, deck_id: int) -> None:
 
 
 def deck_cards(conn, deck_id: Optional[int] = None, due_only: bool = False) -> list[VocabEntry]:
-    """Слова набора (deck_id=None — весь словарь). due_only — только те, что пора повторить."""
+    """Слова набора (deck_id=None — весь словарь). due_only — только те, что пора повторить:
+    все подошедшие повторения + новые слова в пределах дневного лимита."""
     sql = "SELECT w.* FROM vocabulary w"
     params: list = []
     if deck_id is not None:
         sql += " JOIN deck_words dw ON dw.word_id = w.id AND dw.deck_id = ?"
         params.append(deck_id)
-    if due_only:
-        sql += f" WHERE {_DUE}"
-    sql += " ORDER BY (w.due_at IS NOT NULL), w.due_at, w.box, w.word"
-    return [_entry(r) for r in conn.execute(sql, params)]
+    order = " ORDER BY (w.due_at IS NOT NULL), w.due_at, w.box, w.word"
+    if not due_only:
+        return [_entry(r) for r in conn.execute(sql + order, params)]
+    due = [_entry(r) for r in conn.execute(sql + f" WHERE {_REVIEW_DUE}" + order, params)]
+    new = [_entry(r) for r in conn.execute(sql + f" WHERE {_NEW} ORDER BY w.added_at, w.id LIMIT ?",
+                                           params + [new_left_today(conn)])]
+    return due + new
 
 
 def due_count(conn) -> int:
-    return conn.execute(f"SELECT COUNT(*) FROM vocabulary w WHERE {_DUE}").fetchone()[0]
+    """Сколько слов в очереди повторения сейчас (с учётом лимита новых слов в день)."""
+    due, new = conn.execute(f"SELECT SUM({_REVIEW_DUE}), SUM({_NEW}) FROM vocabulary w").fetchone()
+    return (due or 0) + min(new or 0, new_left_today(conn))
 
 
 # ---------- повторения ----------
@@ -344,12 +362,19 @@ def apply_review(conn, word_id: int, grade: str, now=None):
     if entry is None:
         return None
     now = now or lessons.utcnow()
+    if grade != "again" and entry.due_at and entry.due_at > lessons.to_db_time(now):
+        # срок ещё не подошёл: верный ответ засчитываем, но коробку не двигаем —
+        # иначе пять квизов за вечер делают слово «выученным» без интервалов
+        conn.execute("UPDATE vocabulary SET correct_count = correct_count + 1, last_reviewed_at = ? WHERE id = ?",
+                     (lessons.to_db_time(now), word_id))
+        return lessons.ReviewResult(entry.box, datetime.strptime(entry.due_at, lessons.DB_TIME), entry.status, True)
     res = lessons.next_review(entry.box, grade, now)
     conn.execute(
         """UPDATE vocabulary SET box = ?, due_at = ?, status = ?, last_reviewed_at = ?,
+               first_reviewed_at = COALESCE(first_reviewed_at, ?),
                correct_count = correct_count + ?, wrong_count = wrong_count + ?
            WHERE id = ?""",
-        (res.box, lessons.to_db_time(res.due_at), res.status, lessons.to_db_time(now),
+        (res.box, lessons.to_db_time(res.due_at), res.status, lessons.to_db_time(now), lessons.to_db_time(now),
          int(res.correct), int(not res.correct), word_id),
     )
     return res

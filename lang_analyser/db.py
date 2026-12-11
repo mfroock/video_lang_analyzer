@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS vocabulary (
 
 # v2: уроки — интервальные повторения, примеры фраз из фильмов, наборы карточек
 SCHEMA_V2 = """
-ALTER TABLE vocabulary ADD COLUMN box INTEGER NOT NULL DEFAULT 1;   -- коробка Лейтнера 1..5
+ALTER TABLE vocabulary ADD COLUMN box INTEGER NOT NULL DEFAULT 1;   -- коробка Лейтнера 1..7 (lessons.MAX_BOX)
 ALTER TABLE vocabulary ADD COLUMN due_at TEXT;                      -- когда повторить (NULL = сразу)
 ALTER TABLE vocabulary ADD COLUMN correct_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE vocabulary ADD COLUMN wrong_count INTEGER NOT NULL DEFAULT 0;
@@ -88,8 +88,14 @@ CREATE TABLE IF NOT EXISTS texts (
 );
 """
 
+# v4: дата первого повторения — для лимита новых слов в день
+SCHEMA_V4 = """
+ALTER TABLE vocabulary ADD COLUMN first_reviewed_at TEXT;
+UPDATE vocabulary SET first_reviewed_at = last_reviewed_at;
+"""
+
 # Миграции применяются по порядку; номер последней хранится в PRAGMA user_version.
-MIGRATIONS = {1: SCHEMA_V1, 2: SCHEMA_V2, 3: SCHEMA_V3}
+MIGRATIONS = {1: SCHEMA_V1, 2: SCHEMA_V2, 3: SCHEMA_V3, 4: SCHEMA_V4}
 SCHEMA_VERSION = max(MIGRATIONS)
 
 
