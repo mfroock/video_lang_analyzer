@@ -179,15 +179,20 @@ def _results(res, translations):
         st.error(f"Пороги: {e}")
         return
 
-    known = sp.known_keys(translations, _normalizer(res.get("use_lemmas")))
+    in_vocab = sp.known_keys(translations, _normalizer(res.get("use_lemmas")))
+    from_zero = st.toggle("Полный список с нуля (не учитывать мой словарь)", key="sp_from_zero",
+                          help="Пороги и список считаются так, будто вы не знаете ни одного слова: "
+                               "видны все слова, нужные для 80%, 85%… Слова из словаря помечены ✓.")
+    known = set() if from_zero else in_vocab
     plan = sp.build_plan(corpus, known, targets, mode=mode, min_count=min_count)
 
     # 1. базовое покрытие
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Покрытие сейчас", _pct(plan.baseline * 100))
+    m1.metric("Покрытие сейчас", _pct(sp.coverage(sp.item_weights(corpus, mode), in_vocab) * 100),
+              help="По вашему словарю — даже в режиме «с нуля».")
     m2.metric("Потолок (если выучить все кандидаты)", _pct(plan.max_coverage * 100))
     m3.metric("Токенов / разных слов", f"{plan.total_tokens:,} / {len(corpus.items):,}".replace(",", " "))
-    m4.metric("Из них уже знакомых слов", plan.known_types)
+    m4.metric("Из них уже знакомых слов", sum(1 for k in corpus.items if k in in_vocab))
     if corpus.excluded_name_tokens:
         st.caption(f"Исключено токенов-имён: {corpus.excluded_name_tokens} "
                    f"({', '.join(sorted(corpus.names)[:12])}{'…' if len(corpus.names) > 12 else ''}).")
@@ -246,7 +251,7 @@ def _results(res, translations):
             st.dataframe(pd.DataFrame([{
                 "Слово": o.key, "Ранг": o.rank, "Встречается": o.observed,
                 "По модели": round(o.predicted, 1), "Во сколько раз чаще": round(o.ratio, 1),
-                "Знакомо": "✓" if o.key in known else "",
+                "Знакомо": "✓" if o.key in in_vocab else "",
             } for o in outliers]), hide_index=True, width="stretch")
 
     # 5. порядок просмотра
@@ -265,10 +270,10 @@ def _results(res, translations):
     } for s in order]), hide_index=True, width="stretch")
 
     # 6. список слов
-    _study_list(plan, targets, titles, translations)
+    _study_list(plan, targets, titles, translations, in_vocab)
 
 
-def _study_list(plan, targets, titles, translations):
+def _study_list(plan, targets, titles, translations, in_vocab=frozenset()):
     st.subheader("📝 Что учить")
     reachable = [t for t in plan.tiers if t.reachable and t.new_words]
     options = [t.target for t in reachable] + ["all"]
@@ -286,6 +291,7 @@ def _study_list(plan, targets, titles, translations):
         "Знаю": False,
         "#": it.rank,
         "Слово": it.key,
+        "В словаре": "✓" if it.key in in_vocab else "",
         "Имя?": "👤" if it.is_name else "",
         "Порог": f"{it.tier:g}%" if it.tier is not None else "",
         "Раз": it.count,
@@ -296,6 +302,8 @@ def _study_list(plan, targets, titles, translations):
     } for it in items])
     if not any(it.is_name for it in items):
         df = df.drop(columns="Имя?")
+    if not any(it.key in in_vocab for it in items):
+        df = df.drop(columns="В словаре")
     edited = st.data_editor(
         df, key=f"sp_list_{st.session_state.get('sp_list_rev', 0)}", hide_index=True, width="stretch",
         disabled=[c for c in df.columns if c != "Знаю"],
